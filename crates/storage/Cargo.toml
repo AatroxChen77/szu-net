@@ -6,5 +6,5 @@ license="MIT"
 
 [dependencies]
 serde_json.workspace=true
-rusqlite={version="0.32",features=["bundled"]}
+rusqlite={version="0.44",features=["bundled"]}
 anyhow.workspace=true

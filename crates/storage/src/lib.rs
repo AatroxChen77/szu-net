@@ -53,6 +53,7 @@ impl History {
         Ok(())
     }
     pub fn record(&self, ts: u64, state: &str, detail: &str) -> Result<()> {
+        let ts = i64::try_from(ts)?;
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO events VALUES(?,?,?)",
@@ -94,20 +95,20 @@ impl History {
         if stop > start {
             self.0.execute(
                 "INSERT INTO spans VALUES(?,?,?)",
-                params![start, stop, online],
+                params![i64::try_from(start)?, i64::try_from(stop)?, online],
             )?;
         }
         Ok(())
     }
     pub fn outage(&self, ts: u64) -> Result<()> {
         self.0
-            .execute("INSERT INTO incidents(ts) VALUES(?)", [ts])?;
+            .execute("INSERT INTO incidents(ts) VALUES(?)", [i64::try_from(ts)?])?;
         Ok(())
     }
     pub fn recovered(&self, start: u64, now: u64) -> Result<()> {
         self.0.execute(
             "UPDATE incidents SET recovered=? WHERE ts=? AND recovered IS NULL",
-            params![now, start],
+            params![i64::try_from(now)?, i64::try_from(start)?],
         )?;
         Ok(())
     }
@@ -115,8 +116,8 @@ impl History {
         let mut stmt = self.0.prepare(
             "SELECT ts,state,detail FROM events WHERE ts>=? ORDER BY rowid DESC LIMIT ?",
         )?;
-        let items=stmt.query_map(params![now.saturating_sub(7*86400),limit.min(500)],|r|
-            Ok(json!({"ts":r.get::<_,u64>(0)?,"state":r.get::<_,String>(1)?,"detail":r.get::<_,String>(2)?})))?
+        let items=stmt.query_map(params![i64::try_from(now.saturating_sub(7*86400))?,i64::try_from(limit.min(500))?],|r|
+            Ok(json!({"ts":r.get::<_,i64>(0)?,"state":r.get::<_,String>(1)?,"detail":r.get::<_,String>(2)?})))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Value::Array(items))
     }
@@ -129,36 +130,44 @@ impl History {
         Ok(())
     }
     pub fn range_start(&self, to: u64, days: u64) -> Result<u64> {
-        Ok(self.0.query_row(
-            "SELECT unixepoch(?1,'unixepoch','localtime','start of day',?2,'utc')",
-            params![to, format!("-{} days", days.clamp(1, 90) - 1)],
-            |row| row.get(0),
-        )?)
+        Ok(self
+            .0
+            .query_row(
+                "SELECT unixepoch(?1,'unixepoch','localtime','start of day',?2,'utc')",
+                params![
+                    i64::try_from(to)?,
+                    format!("-{} days", days.clamp(1, 90) - 1)
+                ],
+                |row| row.get::<_, i64>(0),
+            )?
+            .max(0)
+            .try_into()?)
     }
     pub fn stats(&self, from: u64, to: u64) -> Result<Value> {
         anyhow::ensure!(
             from <= to && to - from <= 90 * 86400 + 3600 && to < 253402300799,
             "Invalid date range"
         );
+        let (from, to) = (i64::try_from(from)?, i64::try_from(to)?);
         let mut daily = vec![];
-        let (mut online, mut known, mut outages, mut attempts) = (0u64, 0u64, 0u64, 0u64);
+        let (mut online, mut known, mut outages, mut attempts) = (0i64, 0i64, 0i64, 0i64);
         let mut day = from;
         while day < to {
-            let midnight: u64 = self.0.query_row(
+            let midnight: i64 = self.0.query_row(
                 "SELECT unixepoch(?,'unixepoch','localtime','start of day','+1 day','utc')",
                 [day],
                 |r| r.get(0),
             )?;
             anyhow::ensure!(midnight > day, "Invalid calendar boundary");
             let end = to.min(midnight);
-            let (covered, up): (u64, u64) = self.0.query_row(
+            let (covered, up): (i64, i64) = self.0.query_row(
                 "SELECT coalesce(sum(min(stop,?2)-max(start,?1)),0),
                  coalesce(sum(online*(min(stop,?2)-max(start,?1))),0)
                  FROM spans WHERE stop>?1 AND start<?2",
                 params![day, end],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let (label,n,m):(String,u64,u64)=self.0.query_row(
+            let (label,n,m):(String,i64,i64)=self.0.query_row(
                 "SELECT date(?1,'unixepoch','localtime'),(SELECT count(*) FROM incidents WHERE ts>=?1 AND ts<?2),
                  (SELECT count(*) FROM attempts WHERE ts>=?1 AND ts<?2)",
                 params![day,end],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
@@ -177,7 +186,7 @@ impl History {
             .prepare("SELECT state,count(*) FROM faults WHERE ts>=? AND ts<? GROUP BY state")?;
         let mut rows = stmt.query(params![from, to])?;
         while let Some(row) = rows.next()? {
-            faults.insert(row.get(0)?, json!(row.get::<_, u64>(1)?));
+            faults.insert(row.get(0)?, json!(row.get::<_, i64>(1)?));
         }
         let recovery: Option<f64> = self.0.query_row(
             "SELECT avg(recovered-ts) FROM incidents WHERE ts>=? AND recovered<=?",
@@ -185,7 +194,7 @@ impl History {
             |r| r.get(0),
         )?;
         Ok(
-            json!({"faults":faults,"online_secs":online,"known_secs":known,"unknown_secs":(to-from).saturating_sub(known),
+            json!({"faults":faults,"online_secs":online,"known_secs":known,"unknown_secs":(to-from-known).max(0),
             "outages":outages,"attempts":attempts,"avg_recovery_secs":recovery,"daily":daily}),
         )
     }
@@ -216,5 +225,6 @@ mod tests {
         db.clear().unwrap();
         assert_eq!(db.stats(86395, 86450).unwrap()["known_secs"], 0);
         assert!(db.stats(1, u64::MAX).is_err());
+        assert!(db.record(u64::MAX, "Online", "").is_err());
     }
 }
