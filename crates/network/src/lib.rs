@@ -1,4 +1,5 @@
 //! Connectivity checks never follow portal redirects or consult proxy settings.
+mod identity;
 use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use sha2::{Digest, Sha256};
@@ -40,11 +41,6 @@ fn source(target: Ipv4Addr) -> Option<Ipv4Addr> {
     }
 }
 
-struct Route {
-    ip: Ipv4Addr,
-    id: Option<String>,
-}
-
 // The DHCP lease may change while the user remains on the same network.
 // A different gateway, subnet or local interface invalidates dorm consent.
 fn fingerprint(
@@ -60,24 +56,6 @@ fn fingerprint(
     Some(format!("{:x}", Sha256::digest(data)))
 }
 
-async fn route() -> Option<Route> {
-    tokio::task::spawn_blocking(|| {
-        let ip = source(Ipv4Addr::new(1, 1, 1, 1))?;
-        let id = netdev::get_interfaces()
-            .into_iter()
-            .find(|i| i.is_up() && !i.is_tun() && i.is_physical() && i.ipv4_addrs().contains(&ip))
-            .and_then(|i| {
-                let gateway = i.gateway?;
-                let subnet = *i.ipv4.iter().find(|a| a.addr() == ip)?;
-                fingerprint(&i.name, subnet, *gateway.ipv4.first()?, gateway.mac_addr)
-            });
-        Some(Route { ip, id })
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
 pub fn direct(ip: Ipv4Addr, limit: Duration) -> Option<Client> {
     builder(ip, limit).build().ok()
 }
@@ -85,7 +63,7 @@ fn builder(ip: Ipv4Addr, limit: Duration) -> reqwest::ClientBuilder {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .local_address(ip)
+        .local_address(IpAddr::V4(ip))
         .timeout(limit)
 }
 
@@ -198,19 +176,19 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Ipv4Addr>) {
         network_id: None,
         latency_ms: None,
     };
-    let Some(route) = route().await else {
+    let Some(ip) = source(Ipv4Addr::new(1, 1, 1, 1)) else {
         return (p, None);
     };
-    p.network_id = route.id;
+
     let primary = check(
-        route.ip,
+        ip,
         "http://connect.rom.miui.com/generate_204",
         None,
         limit / 2,
     )
     .await;
     let secondary = check(
-        route.ip,
+        ip,
         "http://www.msftconnecttest.com/connecttest.txt",
         Some(b"Microsoft Connect Test"),
         limit / 2,
@@ -219,15 +197,16 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Ipv4Addr>) {
     p.kind = kind;
     p.latency_ms = Some(start.elapsed().as_millis() as u64);
     if let Some(found) = found {
+        p.network_id = identity::identify(ip, found == "dorm").await;
         if p.network_id.is_none()
-            || (found == "dorm" && (!route.ip.is_private() || source(DORM) != Some(route.ip)))
+            || (found == "dorm" && (!ip.is_private() || source(DORM) != Some(ip)))
         {
             p.kind = Kind::OutsideCampus;
         } else {
             p.zone = Some(found.to_owned());
         }
     }
-    (p, Some(route.ip))
+    (p, Some(ip))
 }
 
 pub async fn probe(zone: &str, limit: Duration) -> Probe {
@@ -253,8 +232,8 @@ pub async fn confirmed_source(zone: &str, id: &str, limit: Duration) -> Option<I
     {
         return None;
     }
-    let current = route().await?;
-    (Some(current.ip) == ip && current.id == p.network_id).then_some(current.ip)
+    // inspect has freshly revalidated the fingerprint after both probes.
+    ip
 }
 
 pub async fn watch(tx: Sender<()>) {
