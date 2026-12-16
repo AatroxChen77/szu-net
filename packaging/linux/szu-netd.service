@@ -1,0 +1,14 @@
+# Managed by SZU Network Guardian v2
+[Unit]
+Description=SZU Network Guardian
+After=graphical-session-pre.target
+
+[Service]
+ExecStart="%h/.local/bin/szu-netd"
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

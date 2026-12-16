@@ -1,0 +1,22 @@
+[Unit]
+Description=SZU Network Guardian (headless)
+After=network.target
+
+[Service]
+User=szu-net
+Group=szu-net
+StateDirectory=szu-net
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/szu-net
+LoadCredentialEncrypted=szu-password:/etc/credstore.encrypted/szu-password
+ExecStart=/usr/local/bin/szu-netd
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/tmp
+
+[Install]
+WantedBy=multi-user.target
