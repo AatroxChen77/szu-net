@@ -105,6 +105,21 @@ jobs:
             cp "../../target/release/$name$ext" "src-tauri/binaries/$name-$target$ext"
           done
           pnpm tauri build --config src-tauri/bundle.conf.json --bundles "$format" --ci
+      - name: Windows installer, recovery and uninstall smoke
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $setup = Get-Item 'apps/desktop/src-tauri/target/release/bundle/nsis/*x64-setup.exe'
+          $root = Join-Path $env:RUNNER_TEMP 'Guardian acceptance'
+          $install = Start-Process -FilePath $setup.FullName -WindowStyle Hidden -ArgumentList "/S /D=$root" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw 'Installation failed' }
+          try {
+            ./packaging/windows/test-recovery.ps1 -Directory $root
+          } finally {
+            $remove = Start-Process -FilePath "$root/uninstall.exe" -WindowStyle Hidden -ArgumentList '/S' -PassThru -Wait
+            if ($remove.ExitCode -ne 0 -or (Test-Path "$root/szu-netd.exe")) { throw 'Uninstall failed' }
+          }
       - uses: actions/upload-artifact@v4
         if: matrix.os != 'ubuntu-24.04-arm'
         with:

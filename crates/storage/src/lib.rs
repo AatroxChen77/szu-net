@@ -31,9 +31,26 @@ impl History {
         CREATE INDEX IF NOT EXISTS span_time ON spans(stop);
         CREATE TABLE IF NOT EXISTS incidents(
             ts INTEGER NOT NULL, recovered INTEGER);
+        CREATE TABLE IF NOT EXISTS auth_guard(
+            id INTEGER PRIMARY KEY CHECK(id=1), checkpoint TEXT NOT NULL);
         PRAGMA user_version=1;",
         )?;
         Ok(Self(db))
+    }
+    // This is operational state, independent of user-clearable event history.
+    pub fn checkpoint(&self) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .0
+            .query_row("SELECT checkpoint FROM auth_guard WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+    pub fn save_checkpoint(&self, guard: &str) -> Result<()> {
+        self.0
+            .execute("INSERT OR REPLACE INTO auth_guard VALUES(1,?)", [guard])?;
+        Ok(())
     }
     pub fn record(&self, ts: u64, state: &str, detail: &str) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;

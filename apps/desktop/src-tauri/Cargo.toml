@@ -1,7 +1,7 @@
 [package]
 license = "MIT"
 name = "szu-net-desktop"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 edition = "2021"
 
 [build-dependencies]
@@ -16,7 +16,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 
-tokio = {version="1",features= ["time"] }
+tokio = {version="1",features= ["time", "sync"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

@@ -54,7 +54,9 @@ export function Metric({
 }
 export function Overview({ s, t, busy, run }: Props) {
   const online = s.state === "Online",
-    paused = !s.active;
+    paused = !s.active,
+    locked = s.state === "CredentialsInvalid",
+    cooldown = s.state === "Backoff" && s.auth_retry_at;
   return (
     <>
       <section className="hero">
@@ -69,13 +71,20 @@ export function Overview({ s, t, busy, run }: Props) {
             : t("手动模式", "Manual mode")}
         </div>
         <h2 aria-live="polite">{t(...pair(states, s.state))}</h2>
+        {(locked || cooldown) && (
+          <p role="status" className="relative mb-2 text-sm">
+            {locked
+              ? t("请在设置中更新账号或密码后再认证。", "Update your account or password in Settings.")
+              : t("最早可再次认证", "Next sign-in allowed at") + " " + time(s.auth_retry_at ?? null, true)}
+          </p>
+        )}
         <div className="flex gap-2 flex-wrap relative">
           <button disabled={busy} onClick={() => run({ op: "check" })}>
             <RefreshCw />
             {t("立即检测", "Check")}
           </button>
           <button
-            disabled={busy || !s.configured}
+            disabled={busy || !s.configured || locked || !!cooldown}
             onClick={() => run({ op: "login" })}
           >
             <KeyRound />

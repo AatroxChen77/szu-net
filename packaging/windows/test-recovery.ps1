@@ -1,0 +1,58 @@
+# Run only against a freshly staged build on an unconfigured Windows profile.
+param([Parameter(Mandatory)][string]$Directory)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath $Directory).Path
+$cli = Join-Path $root 'szu-net.exe'
+$desktop = Join-Path $root 'szu-net-desktop.exe'
+$daemon = Join-Path $root 'szu-netd.exe'
+foreach ($path in $cli, $daemon, $desktop) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path" }
+}
+if ((Test-Path (Join-Path $env:APPDATA 'szu-net/config.toml')) -or
+    (Get-Process -Name szu-netd,szu-net-desktop -ErrorAction SilentlyContinue)) {
+    throw 'Use an unconfigured Windows profile without a running Guardian v2 instance.'
+}
+function Get-TestDaemon {
+    Get-Process -Name szu-netd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $daemon }
+}
+function Wait-TestDaemon {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 300
+        if ($app.HasExited) { throw 'Desktop exited unexpectedly' }
+        $process = @(Get-TestDaemon)
+        if ($process.Count -eq 1) {
+            $result = & $cli status --json 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $state = $result | ConvertFrom-Json
+                if ($state.state -ne 'Paused' -or $state.configured -or $state.active) {
+                    throw 'Background process must be paused and unconfigured'
+                }
+                Write-Host "Paused daemon $($process[0].Id) ready after $($timer.ElapsedMilliseconds) ms"
+                return $process[0]
+            }
+        }
+    } while ($timer.Elapsed.TotalSeconds -lt 35)
+    throw 'Daemon did not become ready'
+}
+$app = Start-Process -WindowStyle Hidden -FilePath $desktop -WorkingDirectory $root -PassThru
+try {
+    $first = Wait-TestDaemon
+    if ($first.HasExited -or $first.Path -ne $daemon) { throw 'Unexpected daemon path' }
+    $first.Kill()
+    if (!$first.WaitForExit(5000)) { throw 'Test daemon did not exit' }
+    $second = Wait-TestDaemon
+    if ($first.Id -eq $second.Id) { throw 'Expected a new daemon' }
+    1..25 | ForEach-Object {
+        $status = & $cli status --json | ConvertFrom-Json
+        if ($status.state -ne 'Paused' -or $status.last_check -or $status.active) {
+            throw 'Unexpected network activity or unavailable daemon'
+        }
+    }
+    if (@(Get-TestDaemon).Count -ne 1) { throw 'Expected exactly one daemon' }
+    Write-Host 'PASS Windows desktop recovery and 25 consecutive IPC checks'
+} finally {
+    if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+    if (Get-TestDaemon) { & $cli shutdown --json | Out-Null }
+    Get-TestDaemon | Wait-Process -Timeout 10
+}

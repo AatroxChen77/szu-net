@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md) · [Python 1.x](README_v1.md) · [Linux services](packaging/linux/README.md) · [MIT](LICENSE)
 
-A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.1** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
+A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.2** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
 
 ![Guardian dashboard with synthetic data](assets/guardian-v2.png)
 
@@ -11,6 +11,10 @@ A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.1
 Install the Windows x64 setup package or extract the full portable archive and run `szu-net-desktop.exe`. Keep the daemon, CLI and WebView2 loader beside the app. Setup starts paused. Choose your zone and enter your own account, or select a trusted local v1 `.env` file to import. Stop the old guardian before enabling automatic monitoring. Use **Diagnostics** to check connectivity without authenticating. The tray can close just the UI or stop both processes.
 
 The CLI and desktop share one per-user daemon. Check credentials interactively with the campus provider before relying on unattended operation. A saved account is not a verified login. Session passwords disappear when the daemon exits. Persistent storage uses Windows Credential Manager, macOS Keychain or Linux Secret Service. Import explicitly saves the password, leaves the original file intact and pauses monitoring. Revoke dorm consent from Settings. The dorm portal transmits passwords over unencrypted HTTP. Enable this only on a trusted dorm network after reviewing the warning.
+
+## Windows recovery
+
+Keep the desktop or tray running for automatic daemon recovery. Repeated launch failures delay restarts by up to five minutes. Use the tray to quit both processes. A crash preserves a temporary pause but discards session-only credentials. A clean restart follows the automatic monitoring setting. The daemon discards stale probes on network changes and after suspend. Repeated authentication failures extend cooldown to six hours while connectivity checks continue. Verified connectivity shortens the remaining delay to at most 15 seconds. Rejected credentials remain blocked until changed.
 
 ## CLI
 

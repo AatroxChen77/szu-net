@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "szu-config"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "dirs",
  "dotenvy",
@@ -2321,7 +2321,7 @@ dependencies = [
 
 [[package]]
 name = "szu-core"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "rand 0.8.8",
  "serde",
@@ -2329,7 +2329,7 @@ dependencies = [
 
 [[package]]
 name = "szu-ipc"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "serde_json",
  "szu-platform",
@@ -2338,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "szu-net"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "clap",
  "rpassword",
@@ -2350,7 +2350,7 @@ dependencies = [
 
 [[package]]
 name = "szu-netd"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -2380,7 +2380,7 @@ dependencies = [
 
 [[package]]
 name = "szu-platform"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "fs2",
  "keyring",
@@ -2391,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "szu-storage"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "anyhow",
  "rusqlite",

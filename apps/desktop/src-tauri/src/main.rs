@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use serde_json::{json, Value};
-use std::{fs, time::Duration};
+use std::fs;
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
@@ -19,31 +19,19 @@ fn show(app: &AppHandle) {
     }
 }
 
+mod recovery;
 #[tauri::command]
 async fn request(request: Value) -> Result<Value, String> {
-    let status = request["op"] == "status";
-    let result = szu_ipc::call(request).await;
-    if !status
-        || !matches!(
-            result.as_ref().err().map(String::as_str),
-            Some("Guardian unavailable")
-        )
-    {
-        return result;
+    if request["op"] == "status" {
+        recovery::status().await
+    } else {
+        szu_ipc::call(request).await
     }
-    szu_ipc::ensure_daemon()?;
-    for _ in 0..10 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        if let Ok(v) = szu_ipc::call(json!({"op":"status"})).await {
-            return Ok(v);
-        }
-    }
-    result
 }
 
 #[tauri::command]
 async fn quit_all(app: AppHandle) -> Result<(), String> {
-    match szu_ipc::call(json!({"op":"shutdown"})).await {
+    match recovery::shutdown().await {
         Err(e) if e != "Guardian unavailable" => Err(e),
         _ => {
             app.exit(0);
@@ -188,6 +176,8 @@ fn main() {
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            #[cfg(windows)]
+            tauri::async_runtime::spawn(recovery::supervise());
             let handle = app.handle();
             let supported = !cfg!(target_os = "linux")
                 || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|s| {

@@ -81,3 +81,94 @@ fn recovery_and_suspend_gap() {
     assert_eq!(s["avg_recovery_secs"], 22.0);
     assert_eq!(s["unknown_secs"], 368);
 }
+
+#[tokio::test]
+async fn resume_discards_completed_probe_and_coverage() {
+    let mut g = fixture();
+    g.active = true;
+    g.event(observation(Kind::Online, Mode::Guard));
+    g.jobs
+        .spawn(async { observation(Kind::AuthRequired, Mode::Guard) });
+    tokio::task::yield_now().await;
+    g.heartbeat(100, 3700).await;
+    assert!(g.jobs.is_empty());
+    assert_eq!(g.next.map(|v| v.0), Some(3702));
+    assert_eq!(g.state, State::Initializing);
+    assert!(g.sample.is_none() && g.online_since.is_none() && g.network.is_none());
+    g.invalidate_network(3701).await;
+    assert_eq!(g.next.map(|v| v.0), Some(3703));
+    assert_eq!(g.db.stats(100, 3703).unwrap()["attempts"], 0);
+}
+
+#[tokio::test]
+async fn paused_network_change_never_starts_guard() {
+    let mut g = fixture();
+    g.jobs.spawn(std::future::pending());
+    g.heartbeat(100, 90).await;
+    assert!(g.jobs.is_empty() && g.next.is_none());
+    assert_eq!(g.state, State::Paused);
+    for ts in 90..1090 {
+        g.invalidate_network(ts).await;
+    }
+    assert!(!g.active && g.next.is_none());
+}
+
+#[tokio::test]
+async fn crash_preserves_pause_invalid_lock_and_clear_does_not_unlock() {
+    let mut g = fixture();
+    g.cfg.auto_guard = true;
+    g.active = true;
+    g.event(Event::Login(Outcome::Invalid, Mode::Guard));
+    g.command(json!({"op":"pause"})).await.unwrap();
+    g.command(json!({"op":"clear"})).await.unwrap();
+    let mut restarted = Guardian::new(PathBuf::new(), g.cfg, g.password, g.db);
+    restarted.restore_guard().unwrap();
+    assert!(!restarted.active && restarted.next.is_none());
+    assert_eq!(
+        restarted
+            .policy
+            .observe(State::AuthRequired, now(), 60, true),
+        Decision::Wait(State::CredentialsInvalid, 60)
+    );
+    restarted.persist_session(false).unwrap();
+    let mut clean = Guardian::new(
+        PathBuf::new(),
+        restarted.cfg,
+        restarted.password,
+        restarted.db,
+    );
+    clean.restore_guard().unwrap();
+    assert!(clean.active);
+    assert_eq!(
+        clean.policy.observe(State::AuthRequired, now(), 60, true),
+        Decision::Wait(State::CredentialsInvalid, 60)
+    );
+}
+
+#[tokio::test]
+async fn guardian_blocks_when_checkpoint_is_unreadable() {
+    let mut g = fixture();
+    g.db.save_checkpoint("bad data").unwrap();
+    assert!(g.restore_guard().is_err());
+}
+
+#[tokio::test]
+async fn cancellation_keeps_reserved_cooldown() {
+    let mut g = fixture();
+    g.cfg.dorm_network = Some("f".repeat(64));
+    g.active = true;
+    // On a current-thread runtime the job cannot run before cancellation.
+    g.event(observation(Kind::AuthRequired, Mode::Guard));
+    assert_eq!(g.state, State::Authenticating);
+    let checkpoint = g.db.checkpoint().unwrap().unwrap();
+    assert!(!checkpoint.contains("dummy-only") && !checkpoint.contains("fixture"));
+    g.invalidate_network(now()).await;
+    g.event(observation(Kind::AuthRequired, Mode::Guard));
+    assert_eq!(g.state, State::Backoff);
+    assert!(g.jobs.is_empty());
+    let mut restarted = Guardian::new(PathBuf::new(), g.cfg, g.password, g.db);
+    restarted.restore_guard().unwrap();
+    restarted.event(observation(Kind::AuthRequired, Mode::Guard));
+    assert_eq!(restarted.state, State::Backoff);
+    assert!(restarted.jobs.is_empty());
+}

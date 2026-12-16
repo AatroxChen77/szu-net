@@ -17,6 +17,7 @@ export type Snapshot = {
   username: string;
   network_id: string | null;
   detail: string;
+  auth_retry_at?: number | null;
   last_check: number | null;
   next_check: number | null;
   online_since: number | null;
@@ -97,6 +98,8 @@ export function localRange(from: string, to: string) {
 export type T = (zh: string, en: string) => string;
 const translations: Record<string, string> = {
   "Login accepted, verifying connectivity": "认证已接受，正在复检外网",
+  "Waiting for network to settle": "网络发生变化，等待连接稳定",
+  "Cannot persist authentication guard": "无法保存认证保护状态，已阻止登录，请检查磁盘空间",
   Starting: "正在启动",
   "Monitoring paused": "已暂停自动检测",
   "Checking connectivity": "正在检测网络连接",

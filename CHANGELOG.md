@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0-alpha.2
+
+- Discard stale work when interfaces change, the clock moves back or the machine resumes.
+- Preserve sign-in cooldowns, rejected credentials and temporary pauses across daemon crashes. Display the earliest allowed retry separately from the next probe.
+- Recover the Windows daemon from the desktop with bounded restart frequency.
+- Added a Windows process recovery test, resource sampler and an installer check for CI.
+
 ## 2.0.0-alpha.1
 
 - Introduced the Rust guardian service, command line client and bilingual desktop app with tray controls.

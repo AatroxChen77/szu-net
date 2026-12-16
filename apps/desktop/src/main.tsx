@@ -171,7 +171,8 @@ export function App() {
       return;
     }
     const alert = notify === "on" && notifyState(prev.current, s.state);
-    prev.current = s.state;
+    if (!["Checking", "Initializing", "Verifying", "Authenticating"].includes(s.state))
+      prev.current = s.state;
     invoke("indicator", {
       state: s.state,
       label: t(...pair(states, s.state)),
@@ -258,7 +259,7 @@ export function App() {
                 SZU Network Guardian
               </h2>
               <p>
-                {t("桌面端", "Desktop")} 2.0.0-alpha.1 ·{" "}
+                {t("桌面端", "Desktop")} 2.0.0-alpha.2 ·{" "}
                 {t("后台服务", "Daemon")} {s?.version ?? "—"}
               </p>
               <p>
@@ -286,8 +287,8 @@ export function App() {
                 <>
                   <p>
                     {t(
-                      "请确认 szu-netd 与桌面程序安装在同一目录。",
-                      "Check that szu-netd is installed beside the desktop app.",
+                      "正在自动重试，连续失败后最多等待 5 分钟。请确认 szu-netd 与桌面程序在同一目录。",
+                      "Retrying automatically with up to 5 minutes between launches. Check that szu-netd is beside the app.",
                     )}
                   </p>
                   <button onClick={poll}>{t("重新连接", "Retry")}</button>

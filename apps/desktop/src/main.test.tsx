@@ -135,3 +135,15 @@ vi.stubGlobal(
     disconnect() {}
   },
 );
+
+it("distinguishes the next network check from authentication cooldown", async () => {
+  setup({ ...status, state: "Backoff", auth_retry_at: 8000 } as typeof status);
+  await screen.findByText(/最早可再次认证/);
+  expect(screen.getByRole("button", {name: "立即认证"}).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", {name: "立即检测"}).hasAttribute("disabled")).toBe(false);
+});
+it("explains a rejected credential without offering another login", async () => {
+  setup({ ...status, state: "CredentialsInvalid" });
+  await screen.findByText(/更新账号或密码/);
+  expect(screen.getByRole("button", {name: "立即认证"}).hasAttribute("disabled")).toBe(true);
+});

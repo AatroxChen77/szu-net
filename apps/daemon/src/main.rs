@@ -84,13 +84,59 @@ impl Guardian {
             suspicious: false,
         }
     }
+    fn restore_guard(&mut self) -> Result<()> {
+        if let Some(value) = self.db.checkpoint()? {
+            let (guard, paused) = serde_json::from_str::<(szu_core::AuthGuard, bool)>(&value)?;
+            self.policy = Policy::restore(guard, now());
+            if paused {
+                self.active = false;
+                self.next = None;
+                self.state = State::Paused;
+                self.detail = "Monitoring paused";
+            }
+        }
+        Ok(())
+    }
+
+    fn persist_guard(&self) -> Result<()> {
+        self.persist_session(!self.active && self.cfg.auto_guard && !self.cfg.stopped)
+    }
+
+    fn persist_session(&self, paused: bool) -> Result<()> {
+        self.db
+            .save_checkpoint(&serde_json::to_string(&(self.policy.checkpoint(), paused))?)
+    }
+
+    async fn invalidate_network(&mut self, ts: u64) {
+        self.cancel().await;
+        self.network = None;
+        self.detected = None;
+        self.latency = None;
+        self.last = None;
+        if self.active {
+            self.state = State::Initializing;
+            self.detail = "Waiting for network to settle";
+            self.next = Some((ts.saturating_add(2), Mode::Guard));
+        } else {
+            self.state = State::Paused;
+            self.detail = "Monitoring paused";
+        }
+    }
+
+    async fn heartbeat(&mut self, previous: u64, ts: u64) {
+        if ts < previous || ts - previous > 6 {
+            self.policy.clock_changed(previous, ts);
+            self.invalidate_network(ts).await;
+        }
+    }
+
     fn snapshot(&self) -> Value {
         json!({"version":env!("CARGO_PKG_VERSION"),"state":self.state,"active":self.active,"remember":self.cfg.remember,
             "zone":self.detected.as_ref().unwrap_or(&self.cfg.zone),"config":self.cfg.public(),
             "username":self.cfg.username,"has_secret":self.password.is_some(),
             "configured":!self.cfg.username.is_empty() && self.password.is_some(),
             "network_id":self.network,"detail":self.detail,"last_check":self.last,
-            "next_check":self.next.map(|v|v.0),"online_since":self.online_since,"latency_ms":self.latency})
+            "auth_retry_at":self.policy.retry_at(now()),"next_check":self.next.map(|v|v.0),"online_since":self.online_since,"latency_ms":self.latency})
     }
     fn set(&mut self, state: State, detail: &'static str) {
         self.state = state;
@@ -169,6 +215,11 @@ impl Guardian {
             _ => "Waiting",
         };
         self.set(state, detail);
+        let delay = if state == State::Backoff {
+            delay.min(self.cfg.interval)
+        } else {
+            delay
+        };
         self.next = if state == State::Verifying {
             Some((now() + delay, mode))
         } else if self.active {
@@ -178,6 +229,16 @@ impl Guardian {
         };
     }
     fn event(&mut self, event: Event) {
+        let old = self.policy.checkpoint();
+        self.apply_event(event);
+        if self.policy.checkpoint() != old
+            && self.state != State::Authenticating
+            && self.persist_guard().is_err()
+        {
+            tracing::warn!("Cannot persist authentication guard");
+        }
+    }
+    fn apply_event(&mut self, event: Event) {
         let ts = now();
         match event {
             Event::Login(outcome, mode) => {
@@ -244,6 +305,12 @@ impl Guardian {
                         let zone = zone.to_owned();
                         let id = self.network.clone().unwrap();
                         let secret = self.password.clone().unwrap();
+                        self.policy.reserve(ts, cfg.auth_timeout);
+                        if self.persist_guard().is_err() {
+                            self.schedule(Decision::Wait(State::Degraded, 30), mode);
+                            self.detail = "Cannot persist authentication guard";
+                            return;
+                        }
                         self.set(State::Authenticating, "Campus authentication");
                         self.jobs.spawn(async move {
                             Event::Login(
@@ -287,6 +354,8 @@ impl Guardian {
                 } else {
                     self.set(State::Paused, "Monitoring paused");
                 }
+                self.persist_guard()
+                    .map_err(|_| "Cannot persist authentication guard")?;
             }
             "check" | "doctor" | "login" => {
                 if !self.jobs.is_empty() || self.state == State::Verifying {
@@ -317,10 +386,7 @@ impl Guardian {
                 })
                 .await
                 .map_err(|_| "Credential store failed")??;
-                if cfg.username != self.cfg.username
-                    || self.password != pwd
-                    || cfg.zone != self.cfg.zone
-                {
+                if cfg.username != self.cfg.username || self.password != pwd {
                     self.policy = Policy::default();
                 }
                 self.cancel().await;
@@ -335,6 +401,8 @@ impl Guardian {
                 } else {
                     self.set(State::Paused, "Settings saved");
                 }
+                self.persist_guard()
+                    .map_err(|_| "Cannot persist authentication guard")?;
             }
             "stats" => {
                 let days = r["days"].as_u64().unwrap_or(7).clamp(1, 90);
@@ -411,6 +479,7 @@ async fn main() -> Result<()> {
         None
     });
     let mut g = Guardian::new(dir, cfg, password, db);
+    g.restore_guard()?;
     let (tx, mut rx) = mpsc::channel(32);
     let mut server = tokio::spawn(serve(listener, tx));
     let (signal, mut changes) = mpsc::channel(1);
@@ -424,8 +493,24 @@ async fn main() -> Result<()> {
             .map(|(t, _)| t.saturating_sub(now()))
             .unwrap_or(86400);
         tokio::select! {
+            biased;
+            _=tick.tick()=>{
+                let t=now();
+                g.heartbeat(previous,t).await;
+                previous=t;
+            }
+            Some(())=changes.recv()=>{
+                g.invalidate_network(now()).await;
+            }
             _=tokio::signal::ctrl_c()=>break,
             result=&mut server=>return result?,
+            Some(event)=g.jobs.join_next(),if !g.jobs.is_empty()=>{
+                match event{Ok(e)=>g.event(e),Err(_)=>g.schedule(Decision::Wait(State::Degraded,30),Mode::Guard)}
+            }
+            _=sleep(Duration::from_secs(wait)),if g.next.is_some()=>{
+                let (_,mode)=g.next.take().unwrap();
+                g.check(mode);
+            }
             Some((req,reply))=rx.recv()=>{
                 let shutdown=req["op"]=="shutdown";
                 let answer=match g.command(req).await{
@@ -434,28 +519,11 @@ async fn main() -> Result<()> {
                 };
                 let _=reply.send(answer);
                 if shutdown {sleep(Duration::from_millis(100)).await;break;}
-            },
-            Some(event)=g.jobs.join_next(),if !g.jobs.is_empty()=>{
-                match event{Ok(e)=>g.event(e),Err(_)=>g.schedule(Decision::Wait(State::Degraded,30),Mode::Guard)}
-            }
-            Some(())=changes.recv(),if g.active=>{
-                if g.jobs.is_empty() && g.state!=State::Verifying {g.next=Some((now()+1,Mode::Guard));}
-            }
-            _=tick.tick()=>{
-                let t=now();
-                if (t<previous || t-previous>6) && g.active {
-                    g.cancel().await;
-                    g.check(Mode::Guard);
-                }
-                previous=t;
-            }
-            _=sleep(Duration::from_secs(wait)),if g.next.is_some()=>{
-                let (_,mode)=g.next.take().unwrap();
-                g.check(mode);
             }
         }
     }
     g.cancel().await;
+    g.persist_session(false)?;
     Ok(())
 }
 
