@@ -50,7 +50,7 @@ fn writable() -> Result<keyring::Entry, String> {
 }
 
 pub fn save_secret(password: &str) -> Result<(), String> {
-    if password.is_empty() || password.contains('\0') {
+    if password.is_empty() || password.len() > 1024 || password.contains('\0') {
         return Err("Invalid password".into());
     }
     writable()?
@@ -95,6 +95,19 @@ mod tests {
                     assert_eq!(client.read_u8().await.unwrap(), i + 1);
                 }
                 drop(listener);
+                // Tokio drains pending overlapped I/O after dropping Windows
+                // handles. During that interval the pipe name is still in use.
+                #[cfg(windows)]
+                loop {
+                    match Listener::bind() {
+                        Ok(_) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        }
+                        Err(e) => panic!("Unable to rebind: {e}"),
+                    }
+                }
+                #[cfg(unix)]
                 Listener::bind().unwrap();
             })
             .await

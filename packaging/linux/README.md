@@ -25,7 +25,7 @@ Use a systemd host with `systemd-creds` and `LoadCredentialEncrypted=`.
 Install the two release binaries as root-owned executables in
 `/usr/local/bin`. On first setup, run the following from this directory in
 a root Bash shell. Use a dedicated service user. The hidden prompt accepts
-a single UTF-8 line and the pipeline omits the trailing newline.
+a single UTF-8 line up to 1024 bytes and the pipeline omits the trailing newline.
 
 ```bash
 set -euo pipefail

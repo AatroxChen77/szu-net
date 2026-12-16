@@ -12,13 +12,13 @@ pub(super) fn credential(dir: &Path) -> Result<String, String> {
     }
     let mut secret = String::new();
     File::open(dir.join("szu-password"))
-        .and_then(|f| f.take(4097).read_to_string(&mut secret))
+        .and_then(|f| f.take(1025).read_to_string(&mut secret))
         .map_err(|_| ERROR.to_owned())?;
     validate(secret)
 }
 
 fn validate(secret: String) -> Result<String, String> {
-    if secret.len() > 4096 || secret.is_empty() || secret.contains(['\0', '\r', '\n']) {
+    if secret.len() > 1024 || secret.is_empty() || secret.contains(['\0', '\r', '\n']) {
         return Err("Invalid systemd credential".into());
     }
     Ok(secret)
@@ -109,7 +109,8 @@ fn unit_escapes_path() {
 #[test]
 fn headless_password_keeps_spaces_and_rejects_multiline() {
     assert_eq!(validate(" x ".into()).unwrap(), " x ");
-    for invalid in ["", "x\n", "\0", &"x".repeat(4097)] {
+    assert!(validate("x".repeat(1024)).is_ok());
+    for invalid in ["", "x\n", "\0", &"x".repeat(1025)] {
         assert!(validate(invalid.into()).is_err());
     }
 }
