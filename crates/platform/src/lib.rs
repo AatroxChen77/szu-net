@@ -5,6 +5,8 @@ mod transport;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod transport;
+#[cfg(windows)]
+pub use transport::launch_daemon;
 pub use transport::{connect, Listener, Stream};
 
 #[cfg(target_os = "linux")]

@@ -1,151 +1,55 @@
-<div align="center">
+# SZU Network Guardian 2.0
 
-# SZU Network Guardian
+[简体中文](README_zh.md) · [Python 1.x](README_v1.md) · [Linux services](packaging/linux/README.md) · [MIT](LICENSE)
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
-[![Node.js](https://img.shields.io/badge/Node.js-Required-339933?style=flat&logo=node.js&logoColor=white)](https://nodejs.org/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg?style=flat)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey?style=flat)](https://github.com/szu-net/szu-net)
+A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.1** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
 
-**[中文说明](README_zh.md)** | **[English Version](README.md)**
+![Guardian dashboard with synthetic data](assets/guardian-v2.png)
 
-<p align="center">
-  <a href="#features">✨ Key Features</a> •
-  <a href="#installation">⚙️ Installation</a> •
-  <a href="#configuration">🛠️ Configuration</a> •
-  <a href="#usage">🚀 Usage</a> •
-  <a href="#architecture">🏗️ Architecture</a>
-</p>
+## First run
 
-</div>
+Install the Windows x64 setup package or extract the full portable archive and run `szu-net-desktop.exe`. Keep the daemon, CLI and WebView2 loader beside the app. Setup starts paused. Choose your zone and enter your own account, or select a trusted local v1 `.env` file to import. Stop the old guardian before enabling automatic monitoring. Use **Diagnostics** to check connectivity without authenticating. The tray can close just the UI or stop both processes.
 
-## 📖 Introduction
+The CLI and desktop share one per-user daemon. Check credentials interactively with the campus provider before relying on unattended operation. A saved account is not a verified login. Session passwords disappear when the daemon exits. Persistent storage uses Windows Credential Manager, macOS Keychain or Linux Secret Service. Import explicitly saves the password, leaves the original file intact and pauses monitoring. Revoke dorm consent from Settings. The dorm portal transmits passwords over unencrypted HTTP. Enable this only on a trusted dorm network after reviewing the warning.
 
-**SZU Network Guardian** is a robust, automated authentication solution designed specifically for the Shenzhen University (SZU) campus network. It bridges the gap between complex enterprise authentication protocols and user convenience.
+## CLI
 
-**The Problem**: SZU's network is divided into two zones with completely different authentication mechanisms: the Teaching Area (complex SRUN protocol with JS encryption) and the Dormitory Area (Dr.COM Web Portal). Users often face disconnections and need to manually re-login.
+Run the following from the binary directory or add it to PATH. On Windows PowerShell prefix local commands with `.\`.
 
-**The Solution**: This project provides a unified **"Keep-Alive" Daemon** that continuously monitors connectivity via Captive Portal detection (`connect.rom.miui.com/generate_204`). It automatically handles the cryptographic challenges of SRUN or the HTTP flow of Dr.COM, ensuring your device stays online 24/7.
-
-## <span id="features">✨ Key Features</span>
-
-*   **🏰 Dual-Zone Strategy Engine**
-    *   **Teaching Area (SRUN)**: Implements a hybrid encryption engine using `PyExecJS` to execute the original `srun_base64.js` logic alongside native Python MD5/SHA1 hashing.
-    *   **Dormitory Area (Dr.COM)**: Native support for Dr.COM Web Portal HTTP flow with automatic encoding handling.
-
-*   **🛡️ Resilient Keep-Alive Daemon**
-    *   **Smart Monitoring**: Uses "Check-then-Act" logic. It only attempts login if the connectivity check fails (HTTP 204 probe), minimizing server load.
-    *   **Auto-Reconnect**: Instantly restores connection upon drop detection.
-
-*   **🖥️ Versatile Interfaces**
-    *   **Modern GUI**: A `ttkbootstrap` (Dark Theme) desktop app with System Tray integration (using `pystray` and `pywin32` for AppUserModelID).
-    *   **Rich TUI**: A beautiful terminal dashboard powered by `rich`, featuring startup animations and live status tables.
-
-*   **⚙️ Enterprise-Grade Configuration**
-    *   Follows **12-Factor App** principles. All credentials and settings are managed via `.env` files and loaded into a type-safe `Settings` singleton (Pydantic).
-
-## <span id="installation">⚙️ Installation</span>
-
-### Prerequisites
-*   **Python 3.10+**
-*   **Node.js** (Required for the SRUN encryption JavaScript runtime)
-
-### 1. Clone the Repository
-```bash
-git clone https://github.com/your-repo/szu-net.git
-cd szu-net
+```sh
+szu-net setup --zone teaching --remember
+szu-net doctor
+szu-net start
+szu-net status --json
+szu-net config set --interval 60 --timeout 3 --auth-timeout 10
+szu-net stats --days 7
+szu-net logs --limit 20
+szu-net pause
+szu-net resume
+szu-net stop
+szu-net shutdown
 ```
 
-### 2. Install Dependencies
-You can use either **Conda** (recommended for isolation) or **pip**.
+`pause` lasts for this session. `stop` persists across restarts. `start` or `resume` clears that override. Use `config set --auto-guard true` for automatic monitoring on daemon launch. `check` and `doctor` run a diagnostic cycle. `login` requires fresh campus evidence. Use `--help` for import, consent and service commands. Exit codes are 0 for success, 1 for a command error, 2 for invalid arguments and 3 for a completed check without confirmed connectivity. JSON status includes account and network metadata. Use the desktop's sanitized report for sharing.
 
-**Option A: Using Conda (Automated)**
-```bash
-# Creates env 'szu-net' with Python, Node.js, and all libs
-conda env create -f environment.yml
-conda activate szu-net
+## Behavior and storage
+
+A successful primary HTTP 204 probe avoids extra traffic. On failure a second provider checks for exact content. DNS errors, timeouts and unexpected redirects do not authorize login. The client rechecks the route and recognized portal before submitting credentials. A successful portal response requires another connectivity check. Unrecognized captive pages, missing gateway data and tunnel-only routes may require manual sign-in.
+
+Configuration and SQLite history live under the OS configuration directory in `szu-net/`. Events are retained for seven days and coverage samples for 90 days. Local calendar days use the host time zone. Availability is sampled internet reachability during monitoring, excluding unobserved periods. Successful probes alone cannot identify the campus. No analytics backend is used. Probes contact MIUI and, on failure, Microsoft.
+
+## Build and verify
+
+Use stable Rust, the host compiler, Node 24, pnpm 11 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Only Rust and native build dependencies are needed for headless builds.
+
+```sh
+cargo build --locked --release
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cd apps/desktop
+pnpm install --frozen-lockfile
+pnpm build
+pnpm test
 ```
 
-**Option B: Using Pip**
-*Ensure Node.js is installed in your system PATH first.*
-```bash
-pip install -r requirements.txt
-```
-
-## <span id="configuration">🛠️ Configuration</span>
-
-Create a `.env` file in the project root (copy from `.env.example`).
-
-```ini
-# --- Credentials ---
-SRUN_USERNAME=2020123456      # Your Student ID
-SRUN_PASSWORD=your_password
-
-# --- Network Zone Selector ---
-# 'teaching' = SRUN Protocol (Teaching Area/Library)
-# 'dorm'     = Dr.COM Protocol (Dormitory)
-NETWORK_ZONE=teaching
-
-# --- Advanced ---
-RETRY_INTERVAL=300            # Check interval in seconds
-```
-
-## <span id="usage">🚀 Usage</span>
-
-### �️ Desktop GUI (Windows Recommended)
-Launch the modern desktop application with system tray support.
-```bash
-python app_gui.py
-```
-*   **Features**: Minimizes to tray, real-time logs, dark mode.
-*   *Note: Use `start.bat` for a console-free experience on Windows.*
-
-### 💻 Terminal Dashboard (TUI)
-For a visual experience in the terminal.
-```bash
-python cli.py
-```
-
-### 🤖 Headless Daemon
-Ideal for servers or background services.
-
-```bash
-# Single login attempt (Exit on success/fail)
-python main.py
-
-# Keep-alive daemon mode
-python main.py --loop
-
-# Custom check interval (e.g., every 60 seconds)
-python main.py --loop --interval 60
-```
-
-### CLI Arguments (`main.py`)
-
-| Argument | Short | Description | Default |
-| :--- | :--- | :--- | :--- |
-| `--loop` | - | Enable daemon mode (infinite keep-alive loop). | `False` |
-| `--interval` | - | Override the connectivity check interval (seconds). | `300` (`.env`) |
-| `--help` | `-h` | Show help message and exit. | - |
-
-## <span id="architecture">🏗️ Architecture</span>
-
-```plaintext
-szu-net/
-├── app/
-│   ├── client.py       # Core Strategy Engine (Teaching/Dorm)
-│   ├── config.py       # Pydantic Settings & .env loader
-│   ├── log_utils.py    # Triple-stream logging (Console/File/GUI)
-│   └── utils.py        # Network probes (Captive Portal Check)
-├── app_gui.py          # Modern GUI Entry (ttkbootstrap + pystray)
-├── cli.py              # TUI Entry (Rich)
-├── encryption/         # SRUN Protocol Crypto Logic
-│   ├── srun_base64.js  # Legacy JS encryption bridge
-│   └── srun_*.py       # Python implementations of MD5/SHA1/XEncode
-├── main.py             # Headless Runner & Arg Parsing
-└── requirements.txt    # Python dependencies
-```
-
-## 📜 License
-
-This project is licensed under the [MIT License](LICENSE).
+See [desktop packaging](apps/desktop/README.md) and [CI](.github/workflows/guardian.yml). The workspace and desktop have separate lockfiles. The tagged workflow prepares a draft for review. Verify installer signatures, platform tests and the campus checklist before public release. For rollback, quit both v2 processes, disable v2 autostart, then launch your existing Python environment with its original configuration.

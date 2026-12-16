@@ -1,0 +1,10 @@
+[package]
+name="szu-storage"
+version="2.0.0-alpha.1"
+edition="2021"
+license="MIT"
+
+[dependencies]
+serde_json.workspace=true
+rusqlite={version="0.32",features=["bundled"]}
+anyhow.workspace=true

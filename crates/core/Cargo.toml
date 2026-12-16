@@ -1,0 +1,9 @@
+[package]
+name="szu-core"
+version="2.0.0-alpha.1"
+edition="2021"
+license="MIT"
+
+[dependencies]
+serde.workspace=true
+rand="0.8"

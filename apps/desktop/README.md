@@ -25,6 +25,6 @@ cargo check --locked --manifest-path src-tauri/Cargo.toml --features custom-prot
 
 For local Tauri development, place a locally built daemon beside the executable in `src-tauri/target/debug` or use an already-running service. Launching the native application uses the real user's Guardian service.
 
-For bundled releases, stage the matching daemon as `src-tauri/binaries/szu-netd-<target-triple>` (with `.exe` on Windows), then merge `{"bundle":{"externalBin":["binaries/szu-netd"]}}` into the Tauri build configuration. The runtime looks for the unsuffixed executable beside the desktop app.
+For bundled releases, stage both `szu-netd` and `szu-net` as `src-tauri/binaries/<name>-<target-triple>` (append `.exe` on Windows). Run `pnpm tauri build --config src-tauri/bundle.conf.json --ci` from this directory. The desktop expects the daemon next to its executable without the target suffix.
 
 Closing the window hides it when a tray is installed. On unsupported Linux desktops, closing exits only the UI. The tray menu can separately exit the UI or shut down both processes. A second launch brings an existing hidden window forward. Startup, hidden launch and automatic guarding are independent.

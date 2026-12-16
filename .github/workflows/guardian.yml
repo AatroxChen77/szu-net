@@ -1,0 +1,168 @@
+name: Guardian v2
+on:
+  push:
+    branches: [main, v2]
+    tags: ['v2.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-15, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+      - name: Linux desktop prerequisites
+        if: runner.os == 'Linux' && runner.arch != 'ARM64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release --workspace
+      - name: Windows redirected daemon startup
+        if: runner.os == 'Windows'
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $cli = './target/release/szu-net.exe'
+          try {
+            & $cli config show --json | Out-Null
+            $state = & $cli status --json | ConvertFrom-Json
+            if ($state.state -ne 'Paused') { throw 'Expected paused daemon' }
+          } finally {
+            & $cli shutdown --json
+          }
+          Get-Process szu-netd -ErrorAction SilentlyContinue | Wait-Process -Timeout 10
+      - name: Offline CLI smoke
+        shell: bash
+        run: |
+          ./target/release/szu-net version --json
+          ./target/release/szu-net config show --json
+          ./target/release/szu-net status --json
+          ./target/release/szu-net shutdown
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guardian-${{ matrix.os }}
+          path: |
+            target/release/szu-net
+            target/release/szu-net.exe
+            target/release/szu-netd
+            target/release/szu-netd.exe
+          if-no-files-found: error
+      - uses: actions/setup-node@v4
+        if: matrix.os != 'ubuntu-24.04-arm'
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        if: matrix.os != 'ubuntu-24.04-arm'
+        with:
+          version: 11
+      - name: Desktop tests
+        if: matrix.os != 'ubuntu-24.04-arm'
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm test
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Browser regression
+        if: matrix.os == 'ubuntu-24.04'
+        working-directory: apps/desktop
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:e2e
+      - name: Bundle desktop with daemon and CLI
+        if: matrix.os != 'ubuntu-24.04-arm'
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          target=$(rustc -vV | awk '/host:/ {print $2}')
+          ext=""
+          case "$RUNNER_OS" in
+            Windows) ext=".exe"; format=nsis ;;
+            Linux) format=deb ;;
+            macOS) format=dmg ;;
+          esac
+          mkdir -p src-tauri/binaries
+          for name in szu-netd szu-net; do
+            cp "../../target/release/$name$ext" "src-tauri/binaries/$name-$target$ext"
+          done
+          pnpm tauri build --config src-tauri/bundle.conf.json --bundles "$format" --ci
+      - uses: actions/upload-artifact@v4
+        if: matrix.os != 'ubuntu-24.04-arm'
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+            apps/desktop/src-tauri/target/release/bundle/deb/*.deb
+            apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories sources licenses
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: apps/desktop/src-tauri/Cargo.toml
+          command: check advisories sources licenses
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - run: pnpm --dir apps/desktop audit --prod --audit-level high
+
+  draft:
+    needs: [test, audit]
+    if: startsWith(github.ref, 'refs/tags/v2.')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: anchore/sbom-action@v0
+        with:
+          format: spdx-json
+          output-file: guardian.spdx.json
+          upload-release-assets: false
+          upload-artifact: false
+      - name: Assemble draft for manual platform acceptance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir release
+          mv guardian.spdx.json release/
+          for dir in artifacts/guardian-*; do
+            chmod +x "$dir"/szu-net*
+            cp LICENSE "$dir/"
+            tar -czf "release/$(basename "$dir").tar.gz" -C "$dir" .
+          done
+          find artifacts/desktop-* -type f -exec cp {} release/ \;
+          cd release
+          sha256sum * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --generate-notes ./*

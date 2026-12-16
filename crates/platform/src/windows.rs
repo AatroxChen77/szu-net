@@ -168,3 +168,39 @@ impl Listener {
         Ok(Box::new(mem::replace(&mut self.next, next)))
     }
 }
+
+// A redirected PowerShell pipeline waits for every inherited writer to close.
+// Start the long-lived daemon without inheriting even non-standard handles.
+pub fn launch_daemon(exe: &std::path::Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+    let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: path is an absolute, NUL-terminated application name from current_exe.
+    // Both structures permit zero initialization. No handles are inherited and
+    // CreateProcessW writes the two owned handles only on success.
+    unsafe {
+        let mut startup: STARTUPINFOW = mem::zeroed();
+        startup.cb = mem::size_of::<STARTUPINFOW>() as u32;
+        let mut process: PROCESS_INFORMATION = mem::zeroed();
+        if CreateProcessW(
+            path.as_ptr(),
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            CREATE_NO_WINDOW,
+            ptr::null(),
+            ptr::null(),
+            &startup,
+            &mut process,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    Ok(())
+}

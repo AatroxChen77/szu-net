@@ -1,4 +1,5 @@
 [package]
+license = "MIT"
 name = "szu-auth"
 version = "2.0.0"
 edition = "2021"

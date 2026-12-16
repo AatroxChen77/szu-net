@@ -40,7 +40,7 @@ systemctl daemon-reload
     printf '%s' "$secret" | systemd-creds encrypt --name=szu-password - /etc/credstore.encrypted/szu-password
 )
 systemctl enable --now szu-netd-headless.service
-runuser -u szu-net -- /usr/local/bin/szu-net setup --username ACCOUNT --zone teaching --system-credential
+runuser -u szu-net -- /usr/local/bin/szu-net setup --username ACCOUNT --zone teaching --system-credential --auto-guard
 runuser -u szu-net -- /usr/local/bin/szu-net status
 ```
 

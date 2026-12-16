@@ -33,6 +33,7 @@ type Sample = {
 };
 export type Stats = Sample & {
   unknown_secs: number;
+  faults?: Record<string, number>;
   avg_recovery_secs: number | null;
   daily: (Sample & { day: string })[];
 };
@@ -95,6 +96,7 @@ export function localRange(from: string, to: string) {
 }
 export type T = (zh: string, en: string) => string;
 const translations: Record<string, string> = {
+  "Login accepted, verifying connectivity": "认证已接受，正在复检外网",
   Starting: "正在启动",
   "Monitoring paused": "已暂停自动检测",
   "Checking connectivity": "正在检测网络连接",

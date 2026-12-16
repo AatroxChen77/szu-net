@@ -1,0 +1,13 @@
+[package]
+name="szu-net"
+version="2.0.0-alpha.1"
+edition="2021"
+license="MIT"
+
+[dependencies]
+tokio.workspace=true
+serde_json.workspace=true
+clap={version="4",features=["derive"]}
+rpassword="7"
+szu-ipc={path="../../crates/ipc"}
+szu-platform={path="../../crates/platform"}

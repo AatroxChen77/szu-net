@@ -1,0 +1,13 @@
+[package]
+name="szu-config"
+version="2.0.0-alpha.1"
+edition="2021"
+license="MIT"
+
+[dependencies]
+serde_json.workspace=true
+serde.workspace=true
+toml="0.8"
+dotenvy="0.15"
+dirs="6"
+szu-platform={path="../platform"}

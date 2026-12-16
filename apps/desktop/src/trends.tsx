@@ -15,6 +15,7 @@ import {
   rpc,
   ratio,
   percentage,
+  states,
   type Stats,
   type T,
 } from "./model";
@@ -44,9 +45,13 @@ export default function Trends({ t }: { t: T }) {
   return (
     <>
       <div className="flex gap-2 items-center flex-wrap">
-        {[7, 30, 90, 0].map((n) => (
+        {[1, 7, 30, 90, 0].map((n) => (
           <button key={n} aria-pressed={days === n} onClick={() => setDays(n)}>
-            {n ? n + t(" 天", " days") : t("自定义", "Custom")}
+            {n === 1
+              ? t("今天", "Today")
+              : n
+                ? n + t(" 天", " days")
+                : t("自定义", "Custom")}
           </button>
         ))}
         {!days && (
@@ -138,6 +143,14 @@ export default function Trends({ t }: { t: T }) {
               {t("平均恢复时间", "Mean recovery time")}
               <span>{duration(data.avg_recovery_secs)}</span>
             </div>
+            {Object.entries(data.faults ?? {}).map(([state, count]) => (
+              <div className="row" key={state}>
+                {t(states[state]?.[0] ?? state, states[state]?.[1] ?? state)}
+                <span>
+                  {count} {t("次检测", "observations")}
+                </span>
+              </div>
+            ))}
           </div>
         </>
       )}

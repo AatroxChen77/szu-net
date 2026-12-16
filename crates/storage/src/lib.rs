@@ -1,0 +1,203 @@
+//! Bounded event history and sampled coverage. Time without observations stays unknown.
+use anyhow::Result;
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use std::path::Path;
+
+pub struct History(Connection);
+impl History {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        anyhow::ensure!(
+            version <= 1,
+            "Newer history database requires a newer Guardian"
+        );
+        db.execute_batch(
+            "
+        PRAGMA journal_mode=WAL;
+        PRAGMA max_page_count=32768;
+        PRAGMA journal_size_limit=4194304;
+        PRAGMA busy_timeout=1500;
+        CREATE TABLE IF NOT EXISTS events(
+            ts INTEGER NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS event_time ON events(ts);
+        CREATE TABLE IF NOT EXISTS attempts(ts INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS attempt_time ON attempts(ts);
+        CREATE TABLE IF NOT EXISTS faults(ts INTEGER NOT NULL, state TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS fault_time ON faults(ts);
+        CREATE TABLE IF NOT EXISTS spans(
+            start INTEGER NOT NULL, stop INTEGER NOT NULL, online INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS span_time ON spans(stop);
+        CREATE TABLE IF NOT EXISTS incidents(
+            ts INTEGER NOT NULL, recovered INTEGER);
+        PRAGMA user_version=1;",
+        )?;
+        Ok(Self(db))
+    }
+    pub fn record(&self, ts: u64, state: &str, detail: &str) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO events VALUES(?,?,?)",
+            params![ts, state, detail],
+        )?;
+        if matches!(
+            state,
+            "DnsFailure" | "Degraded" | "NoNetwork" | "CredentialsInvalid"
+        ) {
+            tx.execute("INSERT INTO faults VALUES(?,?)", params![ts, state])?;
+        }
+        tx.execute(
+            "DELETE FROM faults WHERE ts < ?",
+            [ts.saturating_sub(90 * 86400)],
+        )?;
+        if state == "Authenticating" {
+            tx.execute("INSERT INTO attempts VALUES(?)", [ts])?;
+        }
+        tx.execute(
+            "DELETE FROM events WHERE ts < ?",
+            [ts.saturating_sub(7 * 86400)],
+        )?;
+        tx.execute(
+            "DELETE FROM attempts WHERE ts < ?",
+            [ts.saturating_sub(90 * 86400)],
+        )?;
+        tx.execute(
+            "DELETE FROM spans WHERE stop < ?",
+            [ts.saturating_sub(90 * 86400)],
+        )?;
+        tx.execute(
+            "DELETE FROM incidents WHERE ts < ?",
+            [ts.saturating_sub(90 * 86400)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn span(&self, start: u64, stop: u64, online: bool) -> Result<()> {
+        if stop > start {
+            self.0.execute(
+                "INSERT INTO spans VALUES(?,?,?)",
+                params![start, stop, online],
+            )?;
+        }
+        Ok(())
+    }
+    pub fn outage(&self, ts: u64) -> Result<()> {
+        self.0
+            .execute("INSERT INTO incidents(ts) VALUES(?)", [ts])?;
+        Ok(())
+    }
+    pub fn recovered(&self, start: u64, now: u64) -> Result<()> {
+        self.0.execute(
+            "UPDATE incidents SET recovered=? WHERE ts=? AND recovered IS NULL",
+            params![now, start],
+        )?;
+        Ok(())
+    }
+    pub fn logs(&self, limit: u64, now: u64) -> Result<Value> {
+        let mut stmt = self.0.prepare(
+            "SELECT ts,state,detail FROM events WHERE ts>=? ORDER BY rowid DESC LIMIT ?",
+        )?;
+        let items=stmt.query_map(params![now.saturating_sub(7*86400),limit.min(500)],|r|
+            Ok(json!({"ts":r.get::<_,u64>(0)?,"state":r.get::<_,String>(1)?,"detail":r.get::<_,String>(2)?})))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Value::Array(items))
+    }
+    pub fn clear(&self) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute_batch(
+            "DELETE FROM events; DELETE FROM attempts; DELETE FROM spans; DELETE FROM incidents; DELETE FROM faults;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn range_start(&self, to: u64, days: u64) -> Result<u64> {
+        Ok(self.0.query_row(
+            "SELECT unixepoch(?1,'unixepoch','localtime','start of day',?2,'utc')",
+            params![to, format!("-{} days", days.clamp(1, 90) - 1)],
+            |row| row.get(0),
+        )?)
+    }
+    pub fn stats(&self, from: u64, to: u64) -> Result<Value> {
+        anyhow::ensure!(
+            from <= to && to - from <= 90 * 86400 + 3600 && to < 253402300799,
+            "Invalid date range"
+        );
+        let mut daily = vec![];
+        let (mut online, mut known, mut outages, mut attempts) = (0u64, 0u64, 0u64, 0u64);
+        let mut day = from;
+        while day < to {
+            let midnight: u64 = self.0.query_row(
+                "SELECT unixepoch(?,'unixepoch','localtime','start of day','+1 day','utc')",
+                [day],
+                |r| r.get(0),
+            )?;
+            anyhow::ensure!(midnight > day, "Invalid calendar boundary");
+            let end = to.min(midnight);
+            let (covered, up): (u64, u64) = self.0.query_row(
+                "SELECT coalesce(sum(min(stop,?2)-max(start,?1)),0),
+                 coalesce(sum(online*(min(stop,?2)-max(start,?1))),0)
+                 FROM spans WHERE stop>?1 AND start<?2",
+                params![day, end],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let (label,n,m):(String,u64,u64)=self.0.query_row(
+                "SELECT date(?1,'unixepoch','localtime'),(SELECT count(*) FROM incidents WHERE ts>=?1 AND ts<?2),
+                 (SELECT count(*) FROM attempts WHERE ts>=?1 AND ts<?2)",
+                params![day,end],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            known += covered;
+            online += up;
+            outages += n;
+            attempts += m;
+            daily.push(
+                json!({"day":label,"online_secs":up,"known_secs":covered,"outages":n,"attempts":m}),
+            );
+            day = end;
+        }
+        let mut faults = serde_json::Map::new();
+        let mut stmt = self
+            .0
+            .prepare("SELECT state,count(*) FROM faults WHERE ts>=? AND ts<? GROUP BY state")?;
+        let mut rows = stmt.query(params![from, to])?;
+        while let Some(row) = rows.next()? {
+            faults.insert(row.get(0)?, json!(row.get::<_, u64>(1)?));
+        }
+        let recovery: Option<f64> = self.0.query_row(
+            "SELECT avg(recovered-ts) FROM incidents WHERE ts>=? AND recovered<=?",
+            params![from, to],
+            |r| r.get(0),
+        )?;
+        Ok(
+            json!({"faults":faults,"online_secs":online,"known_secs":known,"unknown_secs":(to-from).saturating_sub(known),
+            "outages":outages,"attempts":attempts,"avg_recovery_secs":recovery,"daily":daily}),
+        )
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn gaps_and_rollover() {
+        let db = History::open(Path::new(":memory:")).unwrap();
+        db.span(86390, 86420, true).unwrap();
+        db.outage(86420).unwrap();
+        db.span(86420, 86430, false).unwrap();
+        db.recovered(86420, 86430).unwrap();
+        db.record(86423, "Authenticating", "login").unwrap();
+        let result = db.stats(86395, 86450).unwrap();
+        assert_eq!(result["known_secs"], 35);
+        let midnight = db.range_start(1_800_000_000, 1).unwrap();
+        db.span(midnight - 5, midnight + 7, true).unwrap();
+        db.record(midnight, "DnsFailure", "lookup failed").unwrap();
+        let split = db.stats(midnight - 5, midnight + 7).unwrap();
+        assert_eq!(split["daily"][0]["online_secs"], 5);
+        assert_eq!(split["daily"][1]["online_secs"], 7);
+        assert_eq!(split["faults"]["DnsFailure"], 1);
+        assert_eq!(result["unknown_secs"], 20);
+        assert_eq!(result["attempts"], 1);
+        assert_eq!(result["avg_recovery_secs"], 10.0);
+        db.clear().unwrap();
+        assert_eq!(db.stats(86395, 86450).unwrap()["known_secs"], 0);
+        assert!(db.stats(1, u64::MAX).is_err());
+    }
+}

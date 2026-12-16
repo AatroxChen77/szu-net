@@ -205,6 +205,16 @@ fn main() {
                 == Some("1");
             if !tray || !hidden {
                 show(handle)
+            } else {
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let ready = request(json!({"op":"status"}))
+                        .await
+                        .is_ok_and(|s| s["configured"] == true);
+                    if !ready {
+                        show(&handle);
+                    }
+                });
             }
             Ok(())
         })

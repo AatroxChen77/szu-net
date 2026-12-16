@@ -39,7 +39,11 @@ for (const [width, height] of [
               case "logs":
                 return ["Online", "Checking", "NoNetwork"].map((state, i) => ({
                   state,
-                  detail: "Example event",
+                  detail: [
+                    "Internet reachable",
+                    "Checking connectivity",
+                    "No usable route",
+                  ][i],
                   ts: now - i * 120,
                 }));
               case "stats":

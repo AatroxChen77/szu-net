@@ -16,3 +16,9 @@ __pycache__/
 # Intermediate artifacts
 
 docs/
+/target/
+node_modules/
+dist/
+.superpowers/
+*.sqlite*
+*.toml.local
