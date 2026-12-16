@@ -1,0 +1,239 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use serde_json::{json, Value};
+use std::{fs, time::Duration};
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager,
+};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
+
+fn show(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+async fn request(request: Value) -> Result<Value, String> {
+    let status = request["op"] == "status";
+    let result = szu_ipc::call(request).await;
+    if !status
+        || !matches!(
+            result.as_ref().err().map(String::as_str),
+            Some("Guardian unavailable")
+        )
+    {
+        return result;
+    }
+    szu_ipc::ensure_daemon()?;
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if let Ok(v) = szu_ipc::call(json!({"op":"status"})).await {
+            return Ok(v);
+        }
+    }
+    result
+}
+
+#[tauri::command]
+async fn quit_all(app: AppHandle) -> Result<(), String> {
+    match szu_ipc::call(json!({"op":"shutdown"})).await {
+        Err(e) if e != "Guardian unavailable" => Err(e),
+        _ => {
+            app.exit(0);
+            Ok(())
+        }
+    }
+}
+
+fn sanitized(s: &Value) -> Value {
+    json!({"version":s["version"],"state":s["state"],"zone":s["zone"],"last_check":s["last_check"],"latency_ms":s["latency_ms"]})
+}
+
+#[tauri::command]
+async fn export_report(app: AppHandle) -> Result<bool, String> {
+    let snapshot = szu_ipc::call(json!({"op":"status"})).await?;
+    let Some(path) = app
+        .dialog()
+        .file()
+        .set_file_name("guardian-report.json")
+        .add_filter("JSON", &["json"])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let path = path.into_path().map_err(|_| "Invalid path")?;
+    fs::write(path, sanitized(&snapshot).to_string()).map_err(|_| "Cannot write report")?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn preferences(app: AppHandle, changes: Value) -> Result<Value, String> {
+    let root = app
+        .path()
+        .app_config_dir()
+        .map_err(|_| "Cannot find preferences")?;
+    let flag = root.join("hidden");
+    let manager = app.autolaunch();
+    if let Some(value) = changes["startup"].as_bool() {
+        if value {
+            manager.enable()
+        } else {
+            manager.disable()
+        }
+        .map_err(|_| "Cannot update autostart")?;
+    }
+    if let Some(value) = changes["hidden"].as_bool() {
+        fs::create_dir_all(root).map_err(|_| "Cannot save preferences")?;
+        fs::write(&flag, if value { "1" } else { "0" }).map_err(|_| "Cannot save preferences")?;
+    }
+    Ok(
+        json!({"startup":manager.is_enabled().ok(),"hidden":fs::read_to_string(flag).ok().as_deref()==Some("1"),"tray":app.tray_by_id("guardian").is_some()}),
+    )
+}
+
+#[tauri::command]
+fn indicator(app: AppHandle, state: String, label: String, english: bool, alert: bool) {
+    let name = if english {
+        "SZU Network Guardian"
+    } else {
+        "SZU 校园网守护"
+    };
+    if let Some(tray) = app.tray_by_id("guardian") {
+        let bytes: &[u8] = match state.as_str() {
+            "Online" => include_bytes!("../icons/19c895.png"),
+            "NoNetwork" | "DnsFailure" | "CredentialsInvalid" => {
+                include_bytes!("../icons/ef645d.png")
+            }
+            "OutsideCampus" => include_bytes!("../icons/377beb.png"),
+            "Paused" | "Unavailable" => include_bytes!("../icons/9595a4.png"),
+            _ => include_bytes!("../icons/e99a27.png"),
+        };
+        if let Ok(icon) = Image::from_bytes(bytes) {
+            let _ = tray.set_icon(Some(icon));
+        }
+        let _ = tray.set_tooltip(Some(format!("{name} · {label}")));
+    }
+    if alert {
+        let _ = app.notification().builder().title(name).body(label).show();
+    }
+}
+
+fn install_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = Menu::new(app)?;
+    for (id, title) in [
+        ("show", "打开 / Open"),
+        ("check", "检测 / Check"),
+        ("login", "重新认证 / Reauthenticate"),
+        ("pause", "暂停 / Pause"),
+        ("resume", "恢复 / Resume"),
+        ("settings", "设置 / Settings"),
+        ("ui", "仅退出桌面端 / Quit UI only"),
+        ("quit", "退出守护 / Quit all"),
+    ] {
+        menu.append(&MenuItem::with_id(app, id, title, true, None::<&str>)?)?;
+    }
+    TrayIconBuilder::with_id("guardian")
+        .menu(&menu)
+        .icon(Image::from_bytes(include_bytes!("../icons/icon.png"))?)
+        .tooltip("SZU Network Guardian")
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show(tray.app_handle())
+            }
+        })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show(app),
+            "settings" => {
+                show(app);
+                let _ = app.emit("navigate", 4);
+            }
+            "ui" => app.exit(0),
+            "quit" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if quit_all(handle.clone()).await.is_err() {
+                        show(&handle);
+                    }
+                });
+            }
+            op @ ("check" | "login" | "pause" | "resume") => {
+                let request = json!({"op":op});
+                tauri::async_runtime::spawn(async move {
+                    let _ = szu_ipc::call(request).await;
+                });
+            }
+            _ => (),
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let handle = app.handle();
+            let supported = !cfg!(target_os = "linux")
+                || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|s| {
+                    ["KDE", "XFCE", "Cinnamon", "MATE"]
+                        .iter()
+                        .any(|d| s.contains(d))
+                });
+            let tray = supported && install_tray(handle).is_ok();
+            let hidden = handle
+                .path()
+                .app_config_dir()
+                .ok()
+                .and_then(|dir| fs::read_to_string(dir.join("hidden")).ok())
+                .as_deref()
+                == Some("1");
+            if !tray || !hidden {
+                show(handle)
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.app_handle().tray_by_id("guardian").is_some() && window.hide().is_ok() {
+                    api.prevent_close();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            request,
+            quit_all,
+            preferences,
+            indicator,
+            export_report
+        ])
+        .run(tauri::generate_context!())
+        .expect("Failed to run SZU Network Guardian");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn report_whitelists_metadata() {
+        let value = super::sanitized(
+            &serde_json::json!({"username":"private","detail":"private","network_id":"private","state":"Online","config":{"dorm_network":"private"}}),
+        );
+        assert_eq!(value["state"], "Online");
+        assert!(!value.to_string().contains("private"));
+    }
+}

@@ -1,0 +1,125 @@
+import { invoke } from "@tauri-apps/api/core";
+export type Config = {
+  zone: string;
+  interval: number;
+  timeout: number;
+  auth_timeout: number;
+  auto_guard: boolean;
+  dorm_network: string | null;
+};
+export type Snapshot = {
+  state: string;
+  zone: string;
+  configured: boolean;
+  active: boolean;
+  remember: boolean;
+  has_secret: boolean;
+  username: string;
+  network_id: string | null;
+  detail: string;
+  last_check: number | null;
+  next_check: number | null;
+  online_since: number | null;
+  latency_ms: number | null;
+  config: Config;
+  version: string;
+};
+export type Entry = Pick<Snapshot, "state" | "detail"> & { ts: number };
+type Sample = {
+  online_secs: number;
+  known_secs: number;
+  attempts: number;
+  outages: number;
+};
+export type Stats = Sample & {
+  unknown_secs: number;
+  avg_recovery_secs: number | null;
+  daily: (Sample & { day: string })[];
+};
+export type Request = { op: string; [key: string]: unknown };
+export const rpc = <T>(request: Request) => invoke<T>("request", { request });
+export const states: Record<string, string[]> = {
+  Initializing: ["初始化中", "Initializing"],
+  NoNetwork: ["无网络连接", "No network"],
+  Checking: ["正在检测", "Checking"],
+  Online: ["网络在线", "Online"],
+  Degraded: ["连接不稳定", "Degraded"],
+  DnsFailure: ["DNS 异常", "DNS failure"],
+  AuthRequired: ["需要认证", "Sign-in required"],
+  Authenticating: ["正在认证", "Signing in"],
+  Verifying: ["验证连接中", "Verifying"],
+  Backoff: ["等待重试", "Retry scheduled"],
+  CredentialsInvalid: ["凭据无效", "Invalid credentials"],
+  OutsideCampus: ["校外网络", "Off campus"],
+  Paused: ["守护已暂停", "Paused"],
+};
+export const zones: Record<string, string[]> = {
+  auto: ["自动识别", "Automatic"],
+  teaching: ["教学区", "Teaching"],
+  dorm: ["宿舍区", "Dormitory"],
+};
+export const ratio = (s: Sample) =>
+  s.known_secs ? +((100 * s.online_secs) / s.known_secs).toFixed(1) : null;
+export const percentage = (s: Sample) =>
+  ratio(s) === null ? "—" : ratio(s) + "%";
+export function duration(seconds: number | null) {
+  if (seconds === null) return "—";
+  const n = Math.max(0, Math.round(seconds));
+  return n >= 3600
+    ? Math.floor(n / 3600) + " h " + Math.floor((n % 3600) / 60) + " min"
+    : n >= 60
+      ? Math.floor(n / 60) + " min " + (n % 60) + " s"
+      : n + " s";
+}
+export const time = (ts: number | null, date = false) =>
+  ts ? new Date(ts * 1000).toLocaleString("sv-SE").slice(date ? 5 : 11) : "—";
+export function notifyState(prev: string | undefined, state: string) {
+  return (
+    !!prev &&
+    prev !== state &&
+    [
+      "Online",
+      "CredentialsInvalid",
+      "NoNetwork",
+      "DnsFailure",
+      "Backoff",
+    ].includes(state)
+  );
+}
+export function localRange(from: string, to: string) {
+  const start = new Date(from + "T00:00:00").getTime() / 1000,
+    end = new Date(to + "T23:59:59").getTime() / 1000;
+  return start <= end && end - start < 90 * 86400 + 3600
+    ? { from: start, to: end }
+    : null;
+}
+export type T = (zh: string, en: string) => string;
+const translations: Record<string, string> = {
+  Starting: "正在启动",
+  "Monitoring paused": "已暂停自动检测",
+  "Checking connectivity": "正在检测网络连接",
+  "Internet reachable": "可访问互联网",
+  "Campus login required": "需要登录校园网",
+  "Campus network not confirmed": "未确认当前为校园网",
+  "DNS lookup failed": "域名解析失败",
+  "No usable route": "没有可用的网络路由",
+  "Probe results inconclusive": "检测结果不一致",
+  "Retry cooling down": "稍后自动重试",
+  "Update account credentials": "请更新账号或密码",
+  Waiting: "等待下一次检测",
+  "Campus authentication": "正在提交校园网认证",
+  "Settings saved": "设置已保存",
+  "Check in progress": "检测正在进行中",
+  "Set up your account first": "请先设置校园网账号",
+  "Credential store failed": "无法访问系统凭据库",
+  "History unavailable": "活动记录读取失败",
+  "Guardian unavailable": "后台服务不可用",
+  "Guardian timed out": "后台服务响应超时",
+  "Cannot update autostart": "无法修改开机启动设置",
+  "Cannot write report": "无法写入报告",
+  "Confirm consent on the current network": "网络已变化，请重新确认授权",
+  "Incomplete legacy account": "旧版配置缺少账号或密码",
+};
+export function translate(t: T, detail: string) {
+  return t(translations[detail] ?? detail, detail);
+}

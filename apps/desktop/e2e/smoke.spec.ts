@@ -1,0 +1,90 @@
+import { test, expect } from "@playwright/test";
+
+for (const [width, height] of [
+  [900, 640],
+  [750, 545],
+]) {
+  test("desktop " + width, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.addInitScript(() => {
+      const now = Math.floor(Date.now() / 1000);
+      const fixture = {
+        active: true,
+        configured: true,
+        remember: false,
+        zone: "teaching",
+        config: {
+          zone: "auto",
+          auto_guard: true,
+          interval: 60,
+          timeout: 5,
+          auth_timeout: 10,
+        },
+        state: "Online",
+        last_check: now,
+        next_check: now + 60,
+        online_since: now - 8701,
+        latency_ms: 12,
+        username: "test",
+        has_secret: true,
+        network_id: "network",
+      };
+      Object.assign(window, {
+        __TAURI_INTERNALS__: {
+          transformCallback: () => 1,
+          invoke: async (cmd: string, args: any) => {
+            if (cmd === "preferences")
+              return { tray: true, hidden: false, startup: false };
+            switch (args?.request?.op) {
+              case "logs":
+                return ["Online", "Checking", "NoNetwork"].map((state, i) => ({
+                  state,
+                  detail: "Example event",
+                  ts: now - i * 120,
+                }));
+              case "stats":
+                return {
+                  online_secs: 90,
+                  known_secs: 100,
+                  unknown_secs: 10,
+                  outages: 1,
+                  attempts: 1,
+                  avg_recovery_secs: 10,
+                  daily: [
+                    { day: "2026-01-01", online_secs: 90, known_secs: 100 },
+                  ],
+                };
+              default:
+                return fixture;
+            }
+          },
+        },
+      });
+    });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "网络在线" })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("overview.png") });
+    await page.getByLabel("Language / 语言").selectOption("en");
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByLabel("Appearance").selectOption("dark");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.screenshot({ path: testInfo.outputPath("settings.png") });
+    for (const name of [
+      "Overview",
+      "Diagnostics",
+      "Statistics",
+      "Activity",
+      "About",
+    ]) {
+      await page.getByRole("button", { name, exact: true }).click();
+      await expect(page.locator("h1")).toHaveText(name);
+      if (name === "Statistics")
+        await expect(page.getByText("90%", { exact: true })).toBeVisible();
+      expect(
+        await page
+          .locator("main")
+          .evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+}

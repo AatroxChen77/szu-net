@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+import { vi, expect, it, afterEach } from "vitest";
+import {
+  cleanup,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
+import { App } from "./main";
+import { localRange, notifyState, percentage } from "./model";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+const status = {
+  active: true,
+  remember: false,
+  configured: true,
+  zone: "auto",
+  config: {
+    zone: "auto",
+    auto_guard: false,
+    interval: 60,
+    timeout: 5,
+    auth_timeout: 10,
+  },
+  state: "Online",
+  last_check: 42,
+  next_check: 50,
+  online_since: 1,
+  latency_ms: 12,
+  username: "test",
+  has_secret: true,
+  network_id: "network",
+};
+function setup(s = status) {
+  vi.mocked(invoke).mockImplementation(async (cmd, args: any) => {
+    if (cmd === "preferences")
+      return { startup: false, hidden: false, tray: true };
+    if (args?.request?.op === "logs") return [];
+    return s;
+  });
+  render(<App />);
+}
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+  localStorage.clear();
+});
+it("renders a real failure without sample status", async () => {
+  vi.mocked(invoke).mockRejectedValue("Unavailable");
+  render(<App />);
+  await screen.findByText("无法连接后台服务");
+  expect(screen.queryByText("网络在线")).toBeNull();
+});
+it("does not conflate startup, hidden and automatic guard", async () => {
+  setup();
+  await screen.findByText("网络在线");
+  fireEvent.click(screen.getByText("设置"));
+  fireEvent.click(screen.getByRole("switch", { name: "自动守护校园网" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("request", {
+      request: { op: "configure", config: { auto_guard: true } },
+    }),
+  );
+  expect(invoke).not.toHaveBeenCalledWith("preferences", {
+    changes: expect.objectContaining({ startup: true }),
+  });
+});
+it("gates dorm consent and keeps passwords out of preferences", async () => {
+  setup({ ...status, configured: false, username: "", has_secret: false });
+  await screen.findByText("设置校园网守护");
+  fireEvent.change(screen.getByLabelText("账号"), {
+    target: { value: "student" },
+  });
+  fireEvent.change(screen.getByLabelText("密码"), {
+    target: { value: "dummy-test-only" },
+  });
+  fireEvent.click(
+    screen.getByRole("switch", { name: "允许当前网络的宿舍区认证" }),
+  );
+  await screen.findByText("确认信任当前网络？");
+  fireEvent.click(screen.getByText("确认"));
+  fireEvent.click(screen.getByText("保存设置"));
+  expect(invoke).toHaveBeenCalledWith("request", {
+    request: {
+      op: "configure",
+      username: "student",
+      password: "dummy-test-only",
+      remember: false,
+      config: { zone: "auto", dorm_network: "network", auto_guard: false },
+    },
+  });
+  expect(JSON.stringify(localStorage)).not.toContain("dummy-test-only");
+});
+it("switches language and requests a diagnostic only", async () => {
+  setup();
+  await screen.findByText("网络在线");
+  fireEvent.change(screen.getByLabelText("Language / 语言"), {
+    target: { value: "en" },
+  });
+  fireEvent.click(screen.getByText("Diagnostics"));
+  fireEvent.click(screen.getByText("Run diagnostics"));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("request", {
+      request: { op: "doctor" },
+    }),
+  );
+  expect(invoke).not.toHaveBeenCalledWith("request", {
+    request: { op: "login" },
+  });
+});
+it("handles unknown time and inclusive date ranges", () => {
+  expect(
+    percentage({ online_secs: 0, known_secs: 0, outages: 0, attempts: 0 }),
+  ).toBe("—");
+  expect(localRange("2026-01-01", "2026-04-01")).toBeNull();
+  expect(localRange("2026-01-02", "2026-01-01")).toBeNull();
+  const today = localRange("2026-01-01", "2026-01-01")!;
+  expect(today.to - today.from).toBe(86399);
+});
+it("suppresses duplicate and initial notifications", () => {
+  expect(notifyState(undefined, "Online")).toBe(false);
+  expect(notifyState("Online", "Online")).toBe(false);
+  expect(notifyState("NoNetwork", "Online")).toBe(true);
+});
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+);
