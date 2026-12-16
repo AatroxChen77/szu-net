@@ -1,5 +1,14 @@
+import { version } from "../package.json";
+import { About } from "./about";
 import { createRoot } from "react-dom/client";
-import { useState, useEffect, useRef, lazy, Suspense } from "react";
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  lazy,
+  Suspense,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -62,6 +71,15 @@ export function App() {
     [entries, logs] = useState<Entry[] | null>(null),
     [quit, ask] = useState(false),
     [revision, reset] = useState(0);
+  const [accountDirty, markAccount] = useState(false),
+    [timingDirty, markTiming] = useState(false),
+    [destination, route] = useState<number | null>(null);
+  const dirty = accountDirty || timingDirty;
+  function navigate(target: number) {
+    if (target === page || busy) return;
+    if (dirty) route(target);
+    else go(target);
+  }
   const [prefs, setPrefs] = useState<{
     startup: boolean | null;
     hidden: boolean;
@@ -103,11 +121,20 @@ export function App() {
         await poll();
         if (r.op === "clear") logs([]);
       }
-      say(
-        ["configure", "preferences", "export", "import", "clear"].includes(r.op)
-          ? t("已完成", "Done")
-          : t("已提交", "Requested"),
-      );
+      const confirmations: Record<string, string> = {
+        configure: t("设置已保存", "Settings saved"),
+        preferences: t("偏好已更新", "Preferences saved"),
+        export: t("脱敏报告已导出", "Report exported"),
+        import: t("导入成功，守护已暂停", "Imported. Monitoring paused."),
+        clear: t("活动和统计已清空", "Activity and statistics cleared"),
+        pause: t("已暂停自动检测", "Monitoring paused"),
+        resume: t("已恢复自动检测", "Monitoring resumed"),
+        doctor: t(
+          "正在检测连接，不会提交账号",
+          "Checking connectivity without signing in",
+        ),
+      };
+      say(confirmations[r.op] ?? t("已提交", "Requested"));
       return true;
     } catch (e) {
       say(
@@ -134,13 +161,41 @@ export function App() {
     invoke<NonNullable<typeof prefs>>("preferences", { changes: {} })
       .then(setPrefs)
       .catch(() => {});
-    const unsub = listen<number>("navigate", (e) => go(e.payload)).catch(
-      () => undefined,
-    );
-    return () => {
-      void unsub.then((fn) => fn?.());
-    };
   }, []);
+  useEffect(() => {
+    const events = [
+      listen<number>("navigate", (e) => navigate(e.payload)),
+      listen<string>("tray-error", (e) => say(translate(t, e.payload))),
+      listen("refresh", () => {
+        void poll();
+      }),
+    ];
+    for (const event of events) void event.catch(() => {});
+    return () => {
+      for (const event of events) void event.then((fn) => fn()).catch(() => {});
+    };
+  }, [page, dirty, busy, lang]);
+  useLayoutEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (
+        !event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        document.querySelector('[role="dialog"]')
+      )
+        return;
+      if (event.key === ",") {
+        event.preventDefault();
+        navigate(4);
+      }
+      if (/^[1-6]$/.test(event.key)) {
+        event.preventDefault();
+        navigate(Number(event.key) - 1);
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [page, dirty, busy]);
   useEffect(() => {
     main.current?.scrollTo?.(0, 0);
   }, [page]);
@@ -164,6 +219,8 @@ export function App() {
       if (failed)
         invoke("indicator", {
           state: "Unavailable",
+          active: false,
+          configured: false,
           label: t("服务不可用", "Unavailable"),
           english: lang === "en",
           alert: false,
@@ -171,15 +228,21 @@ export function App() {
       return;
     }
     const alert = notify === "on" && notifyState(prev.current, s.state);
-    if (!["Checking", "Initializing", "Verifying", "Authenticating"].includes(s.state))
+    if (
+      !["Checking", "Initializing", "Verifying", "Authenticating"].includes(
+        s.state,
+      )
+    )
       prev.current = s.state;
     invoke("indicator", {
       state: s.state,
+      active: s.active,
+      configured: s.configured,
       label: t(...pair(states, s.state)),
       english: lang === "en",
       alert,
     }).catch(() => {});
-  }, [s?.state, lang, failed]);
+  }, [s?.state, s?.active, s?.configured, lang, failed]);
   useEffect(() => {
     if (!s || ![0, 3].includes(page)) return;
     let live = true;
@@ -227,7 +290,8 @@ export function App() {
             <button
               key={i}
               aria-current={i === page ? "page" : undefined}
-              onClick={() => go(i)}
+              title={pages[i] + " · Ctrl+" + (i + 1)}
+              onClick={() => navigate(i)}
             >
               <Icon />
               {pages[i]}
@@ -253,28 +317,7 @@ export function App() {
         </header>
         <div className="stack">
           {page === 5 ? (
-            <article className="card stack">
-              <h2>
-                <ShieldCheck />
-                SZU Network Guardian
-              </h2>
-              <p>
-                {t("桌面端", "Desktop")} 2.0.0-alpha.2 ·{" "}
-                {t("后台服务", "Daemon")} {s?.version ?? "—"}
-              </p>
-              <p>
-                {t(
-                  "用于深圳大学校园网连接检测与自动认证。仅使用本人获授权的账号。",
-                  "Connectivity monitoring and automatic sign-in for SZU. Use only your own authorized account.",
-                )}
-              </p>
-              <p>
-                {t(
-                  "配置与活动记录保存在本机。",
-                  "Configuration and activity are stored locally.",
-                )}
-              </p>
-            </article>
+            <About t={t} version={version} daemon={s?.version} />
           ) : !s ? (
             <section className="card stack items-center py-16">
               <CloudOff />
@@ -296,10 +339,16 @@ export function App() {
               )}
             </section>
           ) : welcome ? (
-            <Account {...props} s={s} welcome done={finish} />
+            <Account
+              {...props}
+              s={s}
+              welcome
+              done={finish}
+              dirty={markAccount}
+            />
           ) : page === 0 ? (
             <>
-              <Overview {...props} s={s} />
+              <Overview {...props} s={s} settings={() => navigate(4)} />
               <History
                 {...props}
                 entries={entries?.slice(0, 3) ?? null}
@@ -307,7 +356,7 @@ export function App() {
               />
             </>
           ) : page === 1 ? (
-            <Diagnostics {...props} s={s} />
+            <Diagnostics {...props} s={s} settings={() => navigate(4)} />
           ) : page === 2 ? (
             <Suspense fallback={<p>{t("读取中…", "Loading…")}</p>}>
               <Trends t={t} />
@@ -315,7 +364,7 @@ export function App() {
           ) : page === 3 ? (
             <History {...props} entries={entries} />
           ) : null}
-          {page === 4 && (
+          {page === 4 && s && (
             <>
               <section className="card stack">
                 <h2>{t("常规", "General")}</h2>
@@ -369,13 +418,23 @@ export function App() {
               {s && (
                 <>
                   <Account
+                    dirty={markAccount}
                     key={revision}
                     {...props}
                     s={s}
                     welcome={false}
                     done={finish}
                   />
-                  <Timers {...props} s={s} />
+                  <Timers
+                    {...props}
+                    s={s}
+                    dirty={markTiming}
+                    key={[
+                      s.config.interval,
+                      s.config.timeout,
+                      s.config.auth_timeout,
+                    ].join("-")}
+                  />
                 </>
               )}
             </>
@@ -388,12 +447,33 @@ export function App() {
         </div>
       )}
       <Confirm
+        show={destination !== null}
+        title={t("放弃未保存的修改？", "Discard unsaved changes?")}
+        description={t(
+          "离开本页会丢失尚未保存的账号或检测参数。",
+          "Leaving this page discards pending account and timing changes.",
+        )}
+        cancel={() => route(null)}
+        confirm={() => {
+          if (destination !== null) go(destination);
+          route(null);
+        }}
+        t={t}
+      />
+      <Confirm
         show={quit}
         title={t("退出守护？", "Quit Guardian?")}
-        description={t(
-          "这将关闭桌面端并停止后台服务。",
-          "The desktop app and background daemon will both stop.",
-        )}
+        description={
+          dirty
+            ? t(
+                "未保存的修改将丢失，桌面端和后台服务都将退出。",
+                "Unsaved edits will be lost and both processes will stop.",
+              )
+            : t(
+                "这将关闭桌面端并停止后台服务。",
+                "The desktop app and background daemon will both stop.",
+              )
+        }
         cancel={() => ask(false)}
         confirm={() => {
           ask(false);

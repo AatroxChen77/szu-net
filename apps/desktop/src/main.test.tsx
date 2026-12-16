@@ -8,6 +8,9 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
+import { Account } from "./settings";
+import { About } from "./about";
+import type { Snapshot } from "./model";
 import { App } from "./main";
 import { localRange, notifyState, percentage } from "./model";
 
@@ -139,11 +142,79 @@ vi.stubGlobal(
 it("distinguishes the next network check from authentication cooldown", async () => {
   setup({ ...status, state: "Backoff", auth_retry_at: 8000 } as typeof status);
   await screen.findByText(/最早可再次认证/);
-  expect(screen.getByRole("button", {name: "立即认证"}).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button", {name: "立即检测"}).hasAttribute("disabled")).toBe(false);
+  expect(
+    screen.getByRole("button", { name: "立即认证" }).hasAttribute("disabled"),
+  ).toBe(true);
+  expect(
+    screen.getByRole("button", { name: "立即检测" }).hasAttribute("disabled"),
+  ).toBe(false);
 });
 it("explains a rejected credential without offering another login", async () => {
   setup({ ...status, state: "CredentialsInvalid" });
   await screen.findByText(/更新账号或密码/);
-  expect(screen.getByRole("button", {name: "立即认证"}).hasAttribute("disabled")).toBe(true);
+  expect(
+    screen.getByRole("button", { name: "立即认证" }).hasAttribute("disabled"),
+  ).toBe(true);
+});
+
+it("keeps the account draft when cancelling keyboard navigation", async () => {
+  setup();
+  await screen.findByText("网络在线");
+  fireEvent.keyDown(window, { ctrlKey: true, key: "," });
+  fireEvent.change(screen.getByLabelText("账号"), {
+    target: { value: "draft" },
+  });
+  fireEvent.keyDown(window, { ctrlKey: true, key: "2" });
+  await screen.findByText("放弃未保存的修改？");
+  fireEvent.click(screen.getByText("取消"));
+  expect(screen.getByDisplayValue("draft")).toBeTruthy();
+  fireEvent.click(screen.getByText("网络诊断"));
+  fireEvent.click(screen.getByText("确认"));
+  await screen.findByText("运行诊断");
+  expect(invoke).not.toHaveBeenCalledWith("request", {
+    request: expect.objectContaining({ op: "configure" }),
+  });
+});
+it("does not authorize a network that replaces the confirmed network", async () => {
+  const props = {
+    t: (zh: string) => zh,
+    dirty: vi.fn(),
+    busy: false,
+    run: vi.fn(async () => true),
+    done: vi.fn(),
+    welcome: false,
+  };
+  const fixture = {
+    ...status,
+    version: "test",
+    detail: "",
+    config: { ...status.config, dorm_network: null },
+  } as Snapshot;
+  const { rerender } = render(<Account {...props} s={fixture} />);
+  fireEvent.click(
+    screen.getByRole("switch", { name: "允许当前网络的宿舍区认证" }),
+  );
+  rerender(
+    <Account {...props} s={{ ...fixture, network_id: "replacement" }} />,
+  );
+  await screen.findByText("网络已变化");
+  fireEvent.click(screen.getByText("确认"));
+  fireEvent.click(screen.getByText("保存设置"));
+  expect(props.run).toHaveBeenCalledWith(
+    expect.objectContaining({
+      config: expect.objectContaining({ dorm_network: null }),
+    }),
+  );
+});
+it("checks releases only on request and distinguishes a failed check", async () => {
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("offline")
+    .mockResolvedValueOnce("2.1.0");
+  render(<About version="2.0.0" daemon="1.0.0" t={(zh) => zh} />);
+  expect(screen.getByText(/版本不一致/)).toBeTruthy();
+  expect(invoke).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("检查更新"));
+  await screen.findByText(/无法获取版本列表/);
+  fireEvent.click(screen.getByText("检查更新"));
+  await screen.findByText(/发现新版 2.1.0/);
 });

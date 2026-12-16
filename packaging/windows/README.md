@@ -29,3 +29,7 @@
 ## 仅限测试环境
 
 仓库中的 test-recovery.ps1 需要未配置新版的独立 Windows 用户环境。它启动测试桌面端，强制终止该目录的测试后台并核对恢复后的暂停状态和单实例，最后关闭测试程序。请勿在日常使用的账号上执行。安装和卸载流程由 Windows CI 临时环境单独验证。
+
+## 打包
+
+在仓库根目录按桌面端构建指南完成 Windows x64 的 NSIS 构建后，用 PowerShell 7 执行 `./packaging/windows/package.ps1 -OutputDirectory windows-release`。输出目录必须尚不存在。脚本核对 CLI 版本，从明确的文件列表生成便携版，逐项读取压缩包校验 SHA-256，再输出安装包和 SHA256SUMS。校验值仅用于比对文件，不代表发行者签名。

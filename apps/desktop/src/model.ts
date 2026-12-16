@@ -99,7 +99,8 @@ export type T = (zh: string, en: string) => string;
 const translations: Record<string, string> = {
   "Login accepted, verifying connectivity": "认证已接受，正在复检外网",
   "Waiting for network to settle": "网络发生变化，等待连接稳定",
-  "Cannot persist authentication guard": "无法保存认证保护状态，已阻止登录，请检查磁盘空间",
+  "Cannot persist authentication guard":
+    "无法保存认证保护状态，已阻止登录，请检查磁盘空间",
   Starting: "正在启动",
   "Monitoring paused": "已暂停自动检测",
   "Checking connectivity": "正在检测网络连接",
@@ -123,6 +124,21 @@ const translations: Record<string, string> = {
   "Cannot update autostart": "无法修改开机启动设置",
   "Cannot write report": "无法写入报告",
   "Confirm consent on the current network": "网络已变化，请重新确认授权",
+  "OS credential store unavailable":
+    "系统凭据库不可用，请检查 Windows 凭据管理器",
+  "Invalid password": "密码为空、过长或含有换行符",
+  "Enter password for new account": "更改账号时需要输入对应密码",
+  "Missing password": "请输入密码",
+  "Invalid zone, account, consent or timing": "请检查账号、网络区域和时间参数",
+  "Cannot save preferences": "无法写入偏好设置，请检查文件权限",
+  "Cannot stage config": "无法创建临时设置文件，请检查目录权限",
+  "Cannot save config": "无法保存设置，请检查磁盘空间",
+  "Cannot replace config": "无法替换配置文件，请检查文件是否被占用",
+  "Choose a local .env file up to 64 KiB":
+    "请选择不超过 64 KiB 的本地 .env 文件",
+  "Cannot open legacy configuration": "无法打开旧版配置，请检查文件权限",
+  "Invalid legacy configuration": "旧版配置格式有误，请检查 .env 文件",
+  "Invalid legacy interval": "旧版配置的时间参数格式有误",
   "Incomplete legacy account": "旧版配置缺少账号或密码",
 };
 export function translate(t: T, detail: string) {

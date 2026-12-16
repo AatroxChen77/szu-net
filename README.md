@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md) · [Python 1.x](README_v1.md) · [Linux services](packaging/linux/README.md) · [MIT](LICENSE)
 
-A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.2** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
+A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.3** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
 
 ![Guardian dashboard with synthetic data](assets/guardian-v2.png)
 
@@ -11,6 +11,10 @@ A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.2
 Install the Windows x64 setup package or extract the full portable archive and run `szu-net-desktop.exe`. Keep the daemon, CLI and WebView2 loader beside the app. Setup starts paused. Choose your zone and enter your own account, or select a trusted local v1 `.env` file to import. Stop the old guardian before enabling automatic monitoring. Use **Diagnostics** to check connectivity without authenticating. The tray can close just the UI or stop both processes.
 
 The CLI and desktop share one per-user daemon. Check credentials interactively with the campus provider before relying on unattended operation. A saved account is not a verified login. Session passwords disappear when the daemon exits. Persistent storage uses Windows Credential Manager, macOS Keychain or Linux Secret Service. Import explicitly saves the password, leaves the original file intact and pauses monitoring. Revoke dorm consent from Settings. The dorm portal transmits passwords over unencrypted HTTP. Enable this only on a trusted dorm network after reviewing the warning.
+
+## Desktop controls
+
+Use Ctrl+1 through Ctrl+6 to switch sections or Ctrl+, for settings. Save account edits and timing separately. General switches apply immediately. About offers an optional GitHub release check. Preview builds include prereleases. This sends no account or logs and does not install software. Quit both processes before switching distributions.
 
 ## Windows recovery
 

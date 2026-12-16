@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0-alpha.3
+
+- Added unsaved edit prompts, timing defaults, keyboard navigation and state-specific troubleshooting.
+- Bound new dorm consent to the network shown when opening the confirmation prompt.
+- Localized the tray menu, disabled unavailable actions and surfaced command errors.
+- Added manual release checks, version mismatch warnings, Windows Edge regression tests and SHA-256 verified portable packaging.
+
 ## 2.0.0-alpha.2
 
 - Discard stale work when interfaces change, the clock moves back or the machine resumes.

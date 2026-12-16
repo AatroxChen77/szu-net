@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useLayoutEffect } from "react";
 import * as Switch from "@radix-ui/react-switch";
 import * as Dialog from "@radix-ui/react-dialog";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -12,6 +12,7 @@ type Props = {
   run: (r: Request) => Promise<boolean>;
   welcome: boolean;
   done: () => void;
+  dirty: (value: boolean) => void;
 };
 
 export function Toggle({
@@ -41,17 +42,30 @@ export function Toggle({
   );
 }
 
-export function Account({ s, t, busy, run, welcome, done }: Props) {
+export function Account({ s, t, busy, run, welcome, done, dirty }: Props) {
   const [user, setUser] = useState(s.username),
     [pass, setPass] = useState(""),
     [zone, setZone] = useState(s.config.zone),
     [remember, setRemember] = useState(s.remember ?? false),
     [guard, setGuard] = useState(s.config.auto_guard);
   const [consent, setConsent] = useState(s.config.dorm_network),
-    [warn, setWarn] = useState(false);
+    [warn, setWarn] = useState<string | null>(null);
+  const [pickFailed, setPickFailed] = useState(false);
+  const changed =
+    !!pass ||
+    user.trim() !== s.username ||
+    zone !== s.config.zone ||
+    remember !== s.remember ||
+    consent !== s.config.dorm_network ||
+    (welcome && guard !== s.config.auto_guard);
+  useLayoutEffect(() => {
+    dirty(changed);
+    return () => dirty(false);
+  }, [changed, dirty]);
   const approved = !!s.network_id && consent === s.network_id;
   const [file, setFile] = useState<string | null>(null);
   async function submit() {
+    if (busy || !user.trim()) return;
     const ok = await run({
       op: "configure",
       config: {
@@ -63,8 +77,11 @@ export function Account({ s, t, busy, run, welcome, done }: Props) {
       remember,
       ...(pass ? { password: pass } : {}),
     });
-    setPass("");
-    if (ok) done();
+    if (ok) {
+      setPass("");
+      dirty(false);
+      done();
+    }
   }
   return (
     <form
@@ -91,6 +108,7 @@ export function Account({ s, t, busy, run, welcome, done }: Props) {
           {t("账号", "Username")}
           <input
             autoComplete="off"
+            maxLength={128}
             required
             value={user}
             onChange={(e) => setUser(e.target.value)}
@@ -101,7 +119,11 @@ export function Account({ s, t, busy, run, welcome, done }: Props) {
           <input
             type="password"
             autoComplete="off"
-            placeholder={s.has_secret ? t("留空保留密码", "Blank to keep") : ""}
+            placeholder={
+              s.has_secret && user.trim() === s.username
+                ? t("留空保留密码", "Blank to keep")
+                : ""
+            }
             required={!s.has_secret || s.username !== user.trim()}
             value={pass}
             onChange={(e) => setPass(e.target.value)}
@@ -142,7 +164,7 @@ export function Account({ s, t, busy, run, welcome, done }: Props) {
             )}
             value={approved}
             disabled={!s.network_id}
-            onChange={(v) => (v ? setWarn(true) : setConsent(null))}
+            onChange={(v) => (v ? setWarn(s.network_id) : setConsent(null))}
           />
           {consent && !approved && (
             <button type="button" onClick={() => setConsent(null)}>
@@ -164,14 +186,19 @@ export function Account({ s, t, busy, run, welcome, done }: Props) {
         <button
           type="button"
           disabled={busy}
-          onClick={async () =>
-            setFile(
-              await open({
-                multiple: false,
-                title: t("选择 .env 文件", "Choose .env file"),
-              }),
-            )
-          }
+          onClick={async () => {
+            setPickFailed(false);
+            try {
+              setFile(
+                await open({
+                  multiple: false,
+                  title: t("选择 .env 文件", "Choose .env file"),
+                }),
+              );
+            } catch {
+              setPickFailed(true);
+            }
+          }}
         >
           <FolderInput />
           {t("导入 .env", "Import .env")}
@@ -182,19 +209,43 @@ export function Account({ s, t, busy, run, welcome, done }: Props) {
           </button>
         )}
       </div>
+      {pickFailed && (
+        <p role="alert">
+          {t(
+            "无法打开文件选择器，请重试。",
+            "Could not open the file picker. Please retry.",
+          )}
+        </p>
+      )}
+      {changed && (
+        <p className="pending">
+          {t("账号设置尚未保存", "Unsaved account changes")}
+        </p>
+      )}
       <Confirm
-        show={warn}
-        cancel={() => setWarn(false)}
+        show={!!warn}
+        cancel={() => setWarn(null)}
         confirm={() => {
-          setConsent(s.network_id);
-          setWarn(false);
+          if (warn && warn === s.network_id) setConsent(warn);
+          setWarn(null);
         }}
         t={t}
-        title={t("确认信任当前网络？", "Trust this network?")}
-        description={t(
-          "同一网络中的攻击者可能截获认证信息。此授权仅适用于当前网络，保存设置后生效。",
-          "Other people on this network could intercept credentials. This approval applies only to this network after saving.",
-        )}
+        title={
+          warn === s.network_id
+            ? t("确认信任当前网络？", "Trust this network?")
+            : t("网络已变化", "Network changed")
+        }
+        description={
+          warn !== s.network_id
+            ? t(
+                "本次授权已取消，请在确认网络后重新操作。",
+                "Approval cancelled. Check the network and try again.",
+              )
+            : t(
+                "同一网络中的攻击者可能截获认证信息。此授权仅适用于当前网络，保存设置后生效。",
+                "Other people on this network could intercept credentials. This approval applies only to this network after saving.",
+              )
+        }
       />
       <Confirm
         show={!!file}
@@ -206,8 +257,8 @@ export function Account({ s, t, busy, run, welcome, done }: Props) {
         t={t}
         title={t("导入旧版设置？", "Import legacy settings?")}
         description={t(
-          "这会替换当前账号设置，并将密码保存到系统凭据库。请仅导入可信的本地文件。",
-          "This replaces the account and saves the password in the OS credential store. Choose a trusted local file only.",
+          "导入将覆盖账号设置、保存密码到系统凭据库、暂停守护并撤销宿舍区授权。仅选择可信的本地文件。",
+          "This replaces the account, stores the password in the OS vault, pauses monitoring and revokes dorm consent. Only import a trusted file.",
         )}
       />
     </form>
@@ -261,7 +312,20 @@ export function Timers({
   t,
   run,
   busy,
-}: Pick<Props, "s" | "t" | "run" | "busy">) {
+  dirty,
+}: Pick<Props, "s" | "t" | "run" | "busy" | "dirty">) {
+  const [values, setValues] = useState(
+    [s.config.interval, s.config.timeout, s.config.auth_timeout].map(String),
+  );
+  const changed = values.some(
+    (v, i) =>
+      v !==
+      String([s.config.interval, s.config.timeout, s.config.auth_timeout][i]),
+  );
+  useLayoutEffect(() => {
+    dirty(changed);
+    return () => dirty(false);
+  }, [changed, dirty]);
   return (
     <form
       className="card stack"
@@ -293,14 +357,29 @@ export function Timers({
               min={i === 0 ? 5 : 1}
               max={[86400, 60, 120][i]}
               required
-              defaultValue={s.config[key]}
+              value={values[i]}
+              onChange={(e) =>
+                setValues(values.map((v, j) => (i === j ? e.target.value : v)))
+              }
             />
           </label>
         ))}
       </div>
-      <button className="w-fit" disabled={busy}>
-        {t("应用参数", "Apply timing")}
-      </button>
+      <div className="flex gap-2 items-center">
+        <button className="w-fit" disabled={busy || !changed}>
+          {t("应用参数", "Apply timing")}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setValues(["60", "3", "10"])}
+        >
+          {t("填入默认值", "Use defaults")}
+        </button>
+        {changed && (
+          <p className="pending">{t("参数尚未应用", "Unsaved timing")}</p>
+        )}
+      </div>
     </form>
   );
 }

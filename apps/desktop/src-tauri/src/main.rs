@@ -20,6 +20,7 @@ fn show(app: &AppHandle) {
 }
 
 mod recovery;
+mod updates;
 #[tauri::command]
 async fn request(request: Value) -> Result<Value, String> {
     if request["op"] == "status" {
@@ -87,7 +88,21 @@ fn preferences(app: AppHandle, changes: Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn indicator(app: AppHandle, state: String, label: String, english: bool, alert: bool) {
+fn indicator(
+    app: AppHandle,
+    state: String,
+    label: String,
+    english: bool,
+    alert: bool,
+    active: bool,
+    configured: bool,
+) {
+    if let Some(actions) = app.try_state::<Actions>() {
+        for (id, zh, en, item) in &actions.0 {
+            let _ = item.set_text(if english { *en } else { *zh });
+            let _ = item.set_enabled(enabled(id, &state, active, configured));
+        }
+    }
     let name = if english {
         "SZU Network Guardian"
     } else {
@@ -113,20 +128,54 @@ fn indicator(app: AppHandle, state: String, label: String, english: bool, alert:
     }
 }
 
+type Action = (
+    &'static str,
+    &'static str,
+    &'static str,
+    MenuItem<tauri::Wry>,
+);
+struct Actions(Vec<Action>);
+
+fn enabled(id: &str, state: &str, active: bool, configured: bool) -> bool {
+    let available = state != "Unavailable";
+    let idle = available
+        && !matches!(
+            state,
+            "Checking" | "Authenticating" | "Verifying" | "Initializing"
+        );
+    match id {
+        "pause" => available && active,
+        "resume" => available && !active && configured,
+        "login" => idle && configured && !matches!(state, "CredentialsInvalid" | "Backoff"),
+        "check" => idle,
+        _ => true,
+    }
+}
+
 fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::new(app)?;
-    for (id, title) in [
-        ("show", "打开 / Open"),
-        ("check", "检测 / Check"),
-        ("login", "重新认证 / Reauthenticate"),
-        ("pause", "暂停 / Pause"),
-        ("resume", "恢复 / Resume"),
-        ("settings", "设置 / Settings"),
-        ("ui", "仅退出桌面端 / Quit UI only"),
-        ("quit", "退出守护 / Quit all"),
+    let mut actions = Vec::new();
+    for (id, zh, en) in [
+        ("show", "打开", "Open"),
+        ("check", "检测", "Check"),
+        ("login", "重新认证", "Reauthenticate"),
+        ("pause", "暂停", "Pause"),
+        ("resume", "恢复", "Resume"),
+        ("settings", "设置", "Settings"),
+        ("ui", "仅退出桌面端", "Quit UI only"),
+        ("quit", "退出守护", "Quit all"),
     ] {
-        menu.append(&MenuItem::with_id(app, id, title, true, None::<&str>)?)?;
+        let item = MenuItem::with_id(
+            app,
+            id,
+            zh,
+            enabled(id, "Unavailable", false, false),
+            None::<&str>,
+        )?;
+        menu.append(&item)?;
+        actions.push((id, zh, en, item));
     }
+    app.manage(Actions(actions));
     TrayIconBuilder::with_id("guardian")
         .menu(&menu)
         .icon(Image::from_bytes(include_bytes!("../icons/icon.png"))?)
@@ -152,15 +201,22 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
             "quit" => {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if quit_all(handle.clone()).await.is_err() {
+                    if let Err(error) = quit_all(handle.clone()).await {
                         show(&handle);
+                        let _ = handle.emit("tray-error", error);
                     }
                 });
             }
             op @ ("check" | "login" | "pause" | "resume") => {
                 let request = json!({"op":op});
+                let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = szu_ipc::call(request).await;
+                    if let Err(error) = szu_ipc::call(request).await {
+                        show(&handle);
+                        let _ = handle.emit("tray-error", error);
+                    } else {
+                        let _ = handle.emit("refresh", ());
+                    }
                 });
             }
             _ => (),
@@ -220,6 +276,7 @@ fn main() {
             quit_all,
             preferences,
             indicator,
+            updates::check_updates,
             export_report
         ])
         .run(tauri::generate_context!())
@@ -228,6 +285,17 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tray_respects_state() {
+        use super::enabled;
+        assert!(!enabled("login", "Backoff", true, true));
+        assert!(!enabled("resume", "Paused", false, false));
+        assert!(enabled("resume", "Paused", false, true));
+        assert!(!enabled("pause", "Paused", false, true));
+        assert!(enabled("pause", "Verifying", true, true));
+        assert!(!enabled("check", "Verifying", true, true));
+        assert!(enabled("quit", "Unavailable", false, false));
+    }
     #[test]
     fn report_whitelists_metadata() {
         let value = super::sanitized(

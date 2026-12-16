@@ -385,3 +385,52 @@ button.switch {
     transition: none;
   }
 }
+
+.hero p {
+  color: white;
+}
+.hint {
+  background: var(--wash);
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+.hint p,
+.pending {
+  color: var(--accent);
+}
+.hint button,
+.switch {
+  flex-shrink: 0;
+}
+.aura {
+  pointer-events: none;
+}
+kbd {
+  background: var(--bg);
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+code {
+  overflow-wrap: anywhere;
+}
+.row > p {
+  max-width: 68%;
+  text-align: right;
+}
+.hint > p {
+  max-width: none;
+  text-align: left;
+}
+@media (max-height: 540px) {
+  aside {
+    overflow-y: auto;
+    padding-block: 12px;
+  }
+  .brand {
+    margin-bottom: 12px;
+  }
+  nav button {
+    padding-block: 8px;
+  }
+}

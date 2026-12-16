@@ -81,7 +81,12 @@ jobs:
           pnpm build
           pnpm test
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
           cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Windows Edge regression
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        run: pnpm test:e2e
       - name: Browser regression
         if: matrix.os == 'ubuntu-24.04'
         working-directory: apps/desktop
@@ -105,6 +110,16 @@ jobs:
             cp "../../target/release/$name$ext" "src-tauri/binaries/$name-$target$ext"
           done
           pnpm tauri build --config src-tauri/bundle.conf.json --bundles "$format" --ci
+      - name: Assemble verified Windows distribution
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows/package.ps1 -OutputDirectory windows-release
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: portable-windows
+          path: windows-release/*.zip
+          if-no-files-found: error
       - name: Windows installer, recovery and uninstall smoke
         if: runner.os == 'Windows'
         timeout-minutes: 5
@@ -177,6 +192,7 @@ jobs:
             cp LICENSE "$dir/"
             tar -czf "release/$(basename "$dir").tar.gz" -C "$dir" .
           done
+          cp artifacts/portable-windows/*.zip release/
           find artifacts/desktop-* -type f -exec cp {} release/ \;
           cd release
           sha256sum * > SHA256SUMS

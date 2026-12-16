@@ -52,7 +52,74 @@ export function Metric({
     </div>
   );
 }
-export function Overview({ s, t, busy, run }: Props) {
+type GuidedProps = Props & { settings: () => void };
+function Guidance({ s, t, settings }: GuidedProps) {
+  const dorm =
+    s.zone === "dorm" &&
+    s.state === "AuthRequired" &&
+    (!s.network_id || s.config.dorm_network !== s.network_id);
+  const account = !s.configured || s.state === "CredentialsInvalid";
+  const help: Record<string, string> = {
+    DnsFailure: t(
+      "域名解析失败。检查 DNS、代理和 VPN 设置，然后重新检测。",
+      "Check DNS, proxy and VPN settings, then run diagnostics again.",
+    ),
+    NoNetwork: t(
+      "未找到可用网络。检查网线或 Wi-Fi 连接后再检测。",
+      "Check your cable or Wi-Fi connection and retry.",
+    ),
+    OutsideCampus: t(
+      "未识别到校园网认证页。请检查连接的网络和区域设置。",
+      "Check the network and zone. No supported campus portal was identified.",
+    ),
+    Degraded:
+      s.detail === "Cannot persist authentication guard"
+        ? translate(t, s.detail)
+        : t(
+            "连接检测结果不一致。请用浏览器检查能否访问外网。",
+            "Probe results disagree. Check internet access in your browser.",
+          ),
+    Backoff: t(
+      "冷却期间仍可检测网络，重复点击认证不会加快恢复。",
+      "You can check connectivity during cooldown. Repeated sign-in requests will not shorten it.",
+    ),
+  };
+  const text = account
+    ? s.state === "CredentialsInvalid"
+      ? t(
+          "账号或密码被拒绝，已停止重试。",
+          "Sign-in rejected. Retries have stopped.",
+        )
+      : s.username
+        ? t(
+            "本次会话没有可用密码，请重新输入。",
+            "Re-enter your password for this session.",
+          )
+        : t(
+            "尚未设置账号，当前只能检测连接。",
+            "Set up an account to enable sign-in.",
+          )
+    : dorm
+      ? t(
+          "当前宿舍网络未获得明文认证授权。请先确认网络可信。",
+          "This dorm network has no HTTP approval. Confirm that you trust it first.",
+        )
+      : help[s.state];
+  if (!text) return null;
+  return (
+    <div className="hint row">
+      <p>{text}</p>
+      {(account || dorm || s.state === "OutsideCampus") && (
+        <button type="button" onClick={settings}>
+          {t("前往设置", "Open settings")}
+          <ArrowRight />
+        </button>
+      )}
+    </div>
+  );
+}
+export function Overview(props: GuidedProps) {
+  const { s, t, busy, run } = props;
   const online = s.state === "Online",
     paused = !s.active,
     locked = s.state === "CredentialsInvalid",
@@ -74,8 +141,13 @@ export function Overview({ s, t, busy, run }: Props) {
         {(locked || cooldown) && (
           <p role="status" className="relative mb-2 text-sm">
             {locked
-              ? t("请在设置中更新账号或密码后再认证。", "Update your account or password in Settings.")
-              : t("最早可再次认证", "Next sign-in allowed at") + " " + time(s.auth_retry_at ?? null, true)}
+              ? t(
+                  "请在设置中更新账号或密码后再认证。",
+                  "Update your account or password in Settings.",
+                )
+              : t("最早可再次认证", "Next sign-in allowed at") +
+                " " +
+                time(s.auth_retry_at ?? null, true)}
           </p>
         )}
         <div className="flex gap-2 flex-wrap relative">
@@ -99,6 +171,7 @@ export function Overview({ s, t, busy, run }: Props) {
           </button>
         </div>
       </section>
+      <Guidance {...props} />
       <div className="grid grid-cols-3 gap-3">
         <Metric
           icon={<Clock3 />}
@@ -110,7 +183,7 @@ export function Overview({ s, t, busy, run }: Props) {
         <Metric
           icon={<Activity />}
           label={t("网络延迟", "Latency")}
-          value={s.latency_ms === null ? "—" : s.latency_ms + " ms"}
+          value={s.latency_ms == null ? "—" : s.latency_ms + " ms"}
         />
         <Metric
           icon={<Timer />}
@@ -189,7 +262,10 @@ export function History({
         t={t}
         show={clear}
         title={t("清空历史数据？", "Clear history?")}
-        description={t("此操作无法撤销。", "This cannot be undone.")}
+        description={t(
+          "将删除所有活动记录、在线率、断网和认证统计，无法恢复。账号设置和认证冷却不受影响。",
+          "Deletes all activity, availability, outage and sign-in statistics permanently. Account and cooldown settings are preserved.",
+        )}
         cancel={() => setClear(false)}
         confirm={() => {
           setClear(false);
@@ -200,13 +276,15 @@ export function History({
     </section>
   );
 }
-export function Diagnostics({ s, t, busy, run }: Props) {
+export function Diagnostics(props: GuidedProps) {
+  const { s, t, busy, run } = props;
   return (
     <section className="card stack">
       <h2>
         <Globe />
         {t("连接诊断", "Connectivity")}
       </h2>
+      <Guidance {...props} />
       {[
         [t("检测状态", "State"), t(...pair(states, s.state))],
         [t("检测详情", "Details"), translate(t, s.detail)],

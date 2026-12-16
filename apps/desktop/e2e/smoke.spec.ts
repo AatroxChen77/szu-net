@@ -92,3 +92,62 @@ for (const [width, height] of [
     }
   });
 }
+
+test("keyboard navigation protects edited settings at minimum size", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 750, height: 545 });
+  await page.addInitScript(() => {
+    const state = {
+      version: "2.0.0-alpha.3",
+      configured: true,
+      username: "fixture",
+      has_secret: true,
+      remember: false,
+      active: true,
+      zone: "teaching",
+      state: "CredentialsInvalid",
+      detail: "Update account credentials",
+      config: {
+        zone: "auto",
+        interval: 60,
+        timeout: 3,
+        auth_timeout: 10,
+        auto_guard: true,
+        dorm_network: null,
+      },
+    };
+    Object.assign(window, {
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 1,
+        invoke: async (cmd: string, args: any) => {
+          if (cmd === "preferences")
+            return { tray: true, hidden: false, startup: false };
+          if (cmd === "check_updates") throw new Error("offline");
+          if (args?.request?.op === "logs") return [];
+          return state;
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "立即认证" })).toBeDisabled();
+  await expect(page.getByText("undefined ms")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("rejected.png") });
+  await page.getByRole("button", { name: "前往设置" }).click();
+  await page.getByLabel("检测间隔").fill("35");
+  await page.keyboard.press("Control+6");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("检测间隔")).toHaveValue("35");
+  await page.getByText("填入默认值").click();
+  await expect(page.getByLabel("检测间隔")).toHaveValue("60");
+  await page.keyboard.press("Control+6");
+  await page.getByRole("button", { name: "检查更新" }).click();
+  await expect(page.getByRole("alert")).toContainText("无法获取版本列表");
+  expect(
+    await page
+      .locator("main")
+      .evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+});
