@@ -10,7 +10,7 @@ $profileRoot = Join-Path $env:APPDATA 'szu-net'
 $config = Join-Path $profileRoot 'config.toml'
 if ((Test-Path $root) -or (Test-Path $key) -or (Test-Path $config)) { throw 'Unexpected existing installation' }
 $version = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
-$setup = (Get-Item "windows-release/SZU Network Guardian_${version}_x64-setup.exe").FullName
+$setup = (Get-Item "windows-release/SZU-Guardian-$version-windows-x64-setup.exe").FullName
 # Build a lower NSIS version with a distinct test CLI to verify executable replacement.
 $fixtureVersion = '2.0.0-0'
 $fixtureConfig = Join-Path $env:RUNNER_TEMP 'fixture.json'

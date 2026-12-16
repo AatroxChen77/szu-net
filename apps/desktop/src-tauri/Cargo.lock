@@ -3849,7 +3849,7 @@ dependencies = [
 
 [[package]]
 name = "szu-ipc"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 dependencies = [
  "serde_json",
  "szu-platform",
@@ -3858,9 +3858,11 @@ dependencies = [
 
 [[package]]
 name = "szu-net-desktop"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 dependencies = [
+ "base64 0.22.1",
  "reqwest 0.12.28",
+ "ring",
  "semver",
  "serde_json",
  "szu-ipc",
@@ -3870,12 +3872,13 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tokio",
 ]
 
 [[package]]
 name = "szu-platform"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 dependencies = [
  "fs2",
  "keyring",

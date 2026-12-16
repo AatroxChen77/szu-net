@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md) · [Python 1.x](README_v1.md) · [Linux services](packaging/linux/README.md) · [MIT](LICENSE)
 
-A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.3** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
+A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.4** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
 
 ![Guardian dashboard with synthetic data](assets/guardian-v2.png)
 
@@ -14,7 +14,7 @@ The CLI and desktop share one per-user daemon. Check credentials interactively w
 
 ## Desktop controls
 
-Use Ctrl+1 through Ctrl+6 to switch sections or Ctrl+, for settings. Save account edits and timing separately. General switches apply immediately. About offers an optional GitHub release check. Preview builds include prereleases. This sends no account or logs and does not install software. Quit both processes before switching distributions.
+Use Ctrl+1 through Ctrl+6 to switch sections or Ctrl+, for settings. Save account edits and timing separately. General switches apply immediately. About offers manual or opt-in daily GitHub checks. Preview builds include prereleases. No account or logs are sent. On installed Windows x64 builds, confirm to download and verify both the current rollback package and the newer installer. Missing or invalid signatures block the upgrade. About also offers offline rollback to the previously cached signed version. Portable users should keep separate directories and exit both processes before switching.
 
 ## Windows recovery
 

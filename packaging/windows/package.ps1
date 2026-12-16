@@ -49,7 +49,7 @@ try {
         } finally { $stream.Dispose() }
     }
 } finally { $zip.Dispose() }
-Copy-Item -LiteralPath $installer -Destination $output
+Copy-Item -LiteralPath $installer -Destination (Join-Path $output "SZU-Guardian-$version-windows-x64-setup.exe")
 Get-ChildItem -LiteralPath $output -File | Get-FileHash -Algorithm SHA256 |
     ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + (Split-Path $_.Path -Leaf) } |
     Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS') -Encoding ascii

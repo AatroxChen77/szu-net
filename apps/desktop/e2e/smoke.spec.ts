@@ -144,7 +144,12 @@ test("keyboard navigation protects edited settings at minimum size", async ({
   await expect(page.getByLabel("检测间隔")).toHaveValue("60");
   await page.keyboard.press("Control+6");
   await page.getByRole("button", { name: "检查更新" }).click();
-  await expect(page.getByRole("alert")).toContainText("无法获取版本列表");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "版本不一致" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "无法获取版本列表" }),
+  ).toBeVisible();
   expect(
     await page
       .locator("main")

@@ -1,13 +1,16 @@
 [package]
 license = "MIT"
 name = "szu-net-desktop"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+ring = "0.17"
+base64 = "0.22"
+tempfile = "3"
 semver = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 szu-ipc = {path="../../../crates/ipc"}

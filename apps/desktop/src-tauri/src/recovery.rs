@@ -68,6 +68,10 @@ pub async fn status() -> Result<Value, String> {
     result
 }
 
+pub async fn resume_after_failed_launch() {
+    RECOVERY.lock().await.quitting = false;
+}
+
 pub async fn shutdown() -> Result<Value, String> {
     let mut state = RECOVERY.lock().await;
     let result = szu_ipc::call(json!({"op":"shutdown"})).await;

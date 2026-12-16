@@ -133,7 +133,7 @@ jobs:
         with:
           name: desktop-${{ matrix.os }}
           path: |
-            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+            windows-release/*.exe
             apps/desktop/src-tauri/target/release/bundle/deb/*.deb
             apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error

@@ -80,6 +80,41 @@ export function App() {
     if (dirty) route(target);
     else go(target);
   }
+  const [available, showRelease] = useState("");
+  useEffect(() => {
+    let live = true;
+    async function check() {
+      if (localStorage.getItem("checkUpdates") !== "yes") {
+        showRelease("");
+        return;
+      }
+      const elapsed =
+        Date.now() - Number(localStorage.getItem("lastReleaseCheck"));
+      if (elapsed >= 0 && elapsed < 86400000) {
+        if (live && localStorage.getItem("releaseFor") === version)
+          showRelease(localStorage.getItem("newRelease") ?? "");
+        return;
+      }
+      try {
+        const result = await invoke<string | null>("check_updates");
+        if (!live || localStorage.getItem("checkUpdates") !== "yes") return;
+        localStorage.setItem("lastReleaseCheck", String(Date.now()));
+        localStorage.setItem("releaseFor", version);
+        localStorage.setItem("newRelease", result ?? "");
+        showRelease(result ?? "");
+      } catch {
+        /* Background checks retry next hour. */
+      }
+    }
+    void check();
+    const timer = setInterval(check, 3600000);
+    window.addEventListener("update-preference", check);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      window.removeEventListener("update-preference", check);
+    };
+  }, []);
   const [prefs, setPrefs] = useState<{
     startup: boolean | null;
     hidden: boolean;
@@ -295,6 +330,13 @@ export function App() {
             >
               <Icon />
               {pages[i]}
+              {i === 5 && available && (
+                <span
+                  className="dot Online"
+                  title={available}
+                  aria-label={t("有新版本", "Update available")}
+                />
+              )}
             </button>
           ))}
         </nav>

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0-alpha.4
+
+- Updated bundled SQLite and checked integer conversions at the database boundary.
+- Added opt-in daily version checks, confirmed signed Windows installation and cached rollback.
+- Added a Windows installer lifecycle test with a lower-version NSIS fixture and a distinct test CLI.
+
 ## 2.0.0-alpha.3
 
 - Added unsaved edit prompts, timing defaults, keyboard navigation and state-specific troubleshooting.

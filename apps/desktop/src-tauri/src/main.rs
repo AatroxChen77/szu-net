@@ -19,6 +19,7 @@ fn show(app: &AppHandle) {
     }
 }
 
+mod installer;
 mod recovery;
 mod updates;
 #[tauri::command]
@@ -277,6 +278,8 @@ fn main() {
             preferences,
             indicator,
             updates::check_updates,
+            installer::install_release,
+            installer::installation,
             export_report
         ])
         .run(tauri::generate_context!())

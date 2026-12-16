@@ -208,13 +208,33 @@ it("does not authorize a network that replaces the confirmed network", async () 
 });
 it("checks releases only on request and distinguishes a failed check", async () => {
   vi.mocked(invoke)
+    .mockResolvedValueOnce({ installed: false })
     .mockRejectedValueOnce("offline")
     .mockResolvedValueOnce("2.1.0");
   render(<About version="2.0.0" daemon="1.0.0" t={(zh) => zh} />);
   expect(screen.getByText(/版本不一致/)).toBeTruthy();
-  expect(invoke).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith("check_updates");
   fireEvent.click(screen.getByText("检查更新"));
   await screen.findByText(/无法获取版本列表/);
   fireEvent.click(screen.getByText("检查更新"));
   await screen.findByText(/发现新版 2.1.0/);
+});
+it("never launches an update or a rollback without confirming the selected version", async () => {
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "installation") return { installed: true, previous: "2.0.0" };
+    if (cmd === "check_updates") return "2.2.0";
+    if (cmd === "install_release") throw "Invalid update signature";
+  });
+  render(<About version="2.1.0" daemon="2.1.0" t={(zh) => zh} />);
+  fireEvent.click(await screen.findByText("回滚到 2.0.0"));
+  fireEvent.click(screen.getByText("取消"));
+  expect(invoke).not.toHaveBeenCalledWith("install_release", expect.anything());
+  fireEvent.click(screen.getByText("检查更新"));
+  fireEvent.click(await screen.findByText("下载并安装"));
+  fireEvent.click(screen.getByText("确认"));
+  await screen.findByText(/安装包签名无效/);
+  expect(invoke).toHaveBeenCalledWith("install_release", {
+    target: "2.2.0",
+    revert: false,
+  });
 });

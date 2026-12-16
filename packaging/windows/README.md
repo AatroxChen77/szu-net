@@ -33,3 +33,23 @@
 ## 打包
 
 在仓库根目录按桌面端构建指南完成 Windows x64 的 NSIS 构建后，用 PowerShell 7 执行 `./packaging/windows/package.ps1 -OutputDirectory windows-release`。输出目录必须尚不存在。脚本核对 CLI 版本，从明确的文件列表生成便携版，逐项读取压缩包校验 SHA-256，再输出安装包和 SHA256SUMS。校验值仅用于比对文件，不代表发行者签名。
+
+## 更新与回滚
+
+默认关闭自动检查。开启后桌面端会在启动及运行期间检查上次成功查询时间，超过 24 小时才再次查询，失败后每小时重试。发现新版本时「关于」旁显示圆点。点击「检查更新」可立即刷新。确认升级会结束桌面端和后台，未保存的会话密码会丢失。
+
+只支持安装版 Windows x64。程序从同一项目的 v<版本> 发行页下载安装包和分离签名，验证当前和目标版本后才启动 NSIS。首次升级也需要当前版本的签名资产已经公开。没有发布的本地预览包可通过手动运行安装包切换，无需上传任何凭据。
+
+「关于」中的回滚只切换程序版本，不还原用户配置、凭据或数据库。上个版本的安装包和签名位于 %LOCALAPPDATA%\org.szu-net.guardian\updates。若新版本无法启动，可使用可信旧版安装包手动恢复。回退前退出两个进程并备份 %APPDATA%\szu-net。跨数据库格式的降级必须先验证兼容性。
+
+## 维护者签名
+
+每次签名前核对源码提交、安装包版本和 SHA-256。使用首次建立密钥的同一 Windows 用户，在仓库根目录运行 PowerShell 7。
+
+~~~powershell
+./packaging/windows/sign-update.ps1 -Installer ./windows-release/SZU-Guardian-2.0.0-alpha.4-windows-x64-setup.exe
+$env:GUARDIAN_SIGNED_TEST_DIR = (Resolve-Path ./windows-release).Path
+cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml verify_local_package_if_supplied -- --ignored
+~~~
+
+安装包和同名 .sig 必须一起上传到对应版本的发行草稿。CI 不持有私钥，不会自动发布。原始签名为 P-256 SHA-256 固定长度格式，覆盖平台、版本和安装包摘要。验签公钥随客户端编译。私钥由 Windows 当前用户 DPAPI 保护，位于 %LOCALAPPDATA%\SZU-Guardian-Signing\update-v1.dpapi。不要提交私钥。此签名仅用于应用更新校验，不提供 Windows Authenticode 身份认证。
