@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.0-alpha.5
+
+- Added a release acceptance driver for exercising native update and rollback against published Windows previews.
+
 ## 2.0.0-alpha.4
 
 - Updated bundled SQLite and checked integer conversions at the database boundary.
