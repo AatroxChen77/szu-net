@@ -128,6 +128,10 @@ const translations: Record<string, string> = {
     "已保留损坏的记录，并新建了活动数据库。请核对账号后再恢复守护。",
   "Monitoring paused": "已暂停自动检测",
   "Checking connectivity": "正在检测网络连接",
+  "IPv4 Srun portal verified over campus HTTPS":
+    "已通过学校 HTTPS 站点核实深澜 IPv4 认证入口和本机地址",
+  "IPv4 Srun redirect detected but not verified":
+    "检测到深澜 IPv4 认证页，尚未通过学校站点核验。守护会自动复查，请勿在陌生页面输入密码。",
   "Teaching session offline and physical address verified":
     "教学区已离线，已核对物理网卡地址",
   "Campus session address or zone mismatch":

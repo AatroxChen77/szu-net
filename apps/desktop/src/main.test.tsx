@@ -253,3 +253,20 @@ it("explains recovery without silently resuming", async () => {
     request: { op: "resume" },
   });
 });
+
+it("explains an unverified Srun redirect without claiming the user is off campus", async () => {
+  const s = {
+    ...status,
+    state: "Degraded",
+    detail: "IPv4 Srun redirect detected but not verified",
+    diagnostics: {
+      ...status.diagnostics,
+      session: "unknown",
+      secondary: "srun",
+    },
+  };
+  setup(s);
+  await screen.findByText(/检测到深澜 IPv4 认证页/);
+  fireEvent.click(screen.getByText("网络诊断"));
+  expect(screen.getByText("深澜 IPv4 重定向")).toBeTruthy();
+});

@@ -94,7 +94,10 @@ function Guidance({ s, t, settings }: GuidedProps) {
             "学校确认已登录，外网检测暂时失败。守护会自动复查，无需重新登录。",
             "Your campus session is active. Internet access will be rechecked automatically.",
           )
-        : s.detail === "Cannot persist authentication guard" ||
+        : s.detail === "IPv4 Srun redirect detected but not verified" ||
+            s.detail === "Campus session query limited; login paused" ||
+            s.detail === "Campus session address or zone mismatch" ||
+            s.detail === "Cannot persist authentication guard" ||
             s.detail ===
               "Tunnel is the default route and no unique physical adapter was found"
           ? translate(t, s.detail)
@@ -329,12 +332,17 @@ export function Diagnostics(props: GuidedProps) {
     dns: t("DNS 失败", "DNS failed"),
     timeout: t("超时", "Timed out"),
     transport: t("连接失败", "Connection failed"),
+    srun: t("深澜 IPv4 重定向", "Srun IPv4 redirect"),
     portal: t("校园网登录页", "Campus portal"),
     redirect: t("未知跳转", "Unknown redirect"),
     response: t("响应异常", "Unexpected response"),
     skipped: t("未执行或已取消", "Skipped or cancelled"),
   };
   const sessions: Record<string, string> = {
+    verified: t(
+      "已核实认证入口和本机地址",
+      "Portal and local address verified",
+    ),
     limited: t("查询受限，暂停登录", "Rate limited, login paused"),
     online: t("已认证", "Active"),
     offline: t("已离线", "Offline"),

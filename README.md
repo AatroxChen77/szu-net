@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md) · [Python 1.x](README_v1.md) · [Linux services](packaging/linux/README.md) · [MIT](LICENSE)
 
-A desktop and headless network guardian for Shenzhen University. **2.0.0-beta.3** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
+A desktop and headless network guardian for Shenzhen University. **2.0.0-beta.4** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
 
 ![Guardian dashboard with synthetic data](assets/guardian-v2.png)
 
@@ -49,6 +49,8 @@ szu-net shutdown
 On Windows, Teaching and Auto modes check the school's HTTPS session status alongside the probes. An explicit offline response can initiate sign-in when the school's page confirms the discovered access point and the physical adapter's address. An active session suppresses redundant login even when connectivity checks fail. Teaching mode rechecks unknown redirects within one minute.
 
 Run Diagnostics to compare the default route and source-bound connectivity. Both paths filter 198.18.0.0/15 and ignore HTTP proxy settings. Remembering a verified teaching network restricts sign-in to the list of up to 32 network fingerprints. Clear the list to restore automatic discovery. Older versions ignore teaching-trust.json during rollback.
+
+A private Srun IPv4 redirect with a matching client address is a hint only. If status is unavailable, the guardian verifies a reconstructed page on the fixed campus HTTPS origin before allowing a teaching login. It never follows the private redirect. IPv6 connectivity alone does not establish an IPv4 session.
 
 A successful primary HTTP 204 probe avoids extra traffic. On failure a second provider checks for exact content. DNS errors, timeouts and unexpected redirects do not authorize login. The client rechecks the route and recognized portal before submitting credentials. A successful portal response requires another connectivity check. Unrecognized captive pages, missing gateway data and tunnel-only routes may require manual sign-in.
 

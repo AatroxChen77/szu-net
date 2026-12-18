@@ -1,5 +1,6 @@
 //! Connectivity checks never follow portal redirects or consult proxy settings.
 mod identity;
+mod srun;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(windows)]
@@ -161,6 +162,7 @@ fn builder(ip: Ipv4Addr, limit: Duration) -> reqwest::ClientBuilder {
 enum Signal {
     Pass,
     Portal(&'static str),
+    Srun(srun::Entry),
     Foreign,
     Miss,
     Dns,
@@ -176,6 +178,7 @@ fn code(signal: Option<Signal>) -> &'static str {
         Some(Signal::Timeout) => "timeout",
         Some(Signal::Transport) => "transport",
         Some(Signal::Portal(_)) => "portal",
+        Some(Signal::Srun(_)) => "srun",
         Some(Signal::Foreign) => "redirect",
         Some(Signal::Miss) => "response",
     }
@@ -311,12 +314,7 @@ async fn check(
         if stale {
             return Signal::Dns;
         }
-        return response
-            .headers()
-            .get("location")
-            .and_then(|v| v.to_str().ok())
-            .map(redirect)
-            .unwrap_or(Signal::Foreign);
+        return srun::from_headers(response.headers(), route.ip);
     }
     #[cfg(windows)]
     let peer = response.remote_addr();
@@ -351,6 +349,7 @@ async fn assess(
     let secondary = secondary.await;
     let (kind, zone) = match (primary, secondary) {
         (_, Pass) => (Kind::Degraded, None),
+        (Srun(_), _) | (_, Srun(_)) => (Kind::Degraded, None),
         (Dns, _) | (_, Dns) => (Kind::DnsFailure, None),
         (Foreign, _) | (_, Foreign) => (Kind::OutsideCampus, None),
         (Portal(x), Portal(y)) if x != y => (Kind::OutsideCampus, None),
@@ -365,6 +364,7 @@ async fn assess(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Session {
+    Verified,
     Limited,
     Skipped,
     Online,
@@ -391,7 +391,7 @@ fn parse_session(body: &[u8], ip: Ipv4Addr) -> Session {
     let error = data["error"].as_str();
     let res = data["res"].as_str();
     if error.is_some() && res.is_some() && error != res {
-        return Session::Unknown;
+        return Session::Mismatch;
     }
     match error.or(res) {
         Some("speed_limit_error") => Session::Limited,
@@ -404,6 +404,7 @@ fn parse_session(body: &[u8], ip: Ipv4Addr) -> Session {
         {
             Session::Offline
         }
+        _ if !data["online_ip"].is_null() && data["online_ip"] != "" => Session::Mismatch,
         _ => Session::Unknown,
     }
 }
@@ -475,19 +476,36 @@ fn config(page: &str, ip: Ipv4Addr) -> Option<AccessPoint> {
 }
 
 async fn discover(client: &Client, base: &str, ip: Ipv4Addr) -> Option<AccessPoint> {
-    let index = client
-        .get(format!("{base}/index_1.html"))
+    discover_index(client, base, ip, 1).await
+}
+
+async fn discover_index(client: &Client, base: &str, ip: Ipv4Addr, id: u32) -> Option<AccessPoint> {
+    let mut index = client
+        .get(format!("{base}/index_{id}.html"))
         .header("Cache-Control", "no-cache")
         .send()
         .await
         .ok()?;
+    // Some controllers expose numbered pages only on the intercept host.
+    // A missing page can use the canonical index, but a mismatch must stop.
+    if id != 1 && index.status() == 404 {
+        index = client
+            .get(format!("{base}/index_1.html"))
+            .header("Cache-Control", "no-cache")
+            .send()
+            .await
+            .ok()?;
+    }
     let entry = if index.status().is_redirection() {
         parameters(index.headers().get("location")?.to_str().ok()?)?
     } else {
+        if !index.status().is_success() {
+            return None;
+        }
         let bytes = bounded(index, 65536).await?;
         let page = std::str::from_utf8(&bytes).ok()?;
-        if let Some(ac) = config(page, ip) {
-            return Some(ac);
+        if page.contains("CONFIG") {
+            return config(page, ip);
         }
         let start = page.to_ascii_lowercase().find("url=")? + 4;
         parameters(
@@ -498,6 +516,15 @@ async fn discover(client: &Client, base: &str, ip: Ipv4Addr) -> Option<AccessPoi
                 .trim(),
         )?
     };
+    confirm_page(client, base, ip, entry).await
+}
+
+async fn confirm_page(
+    client: &Client,
+    base: &str,
+    ip: Ipv4Addr,
+    entry: AccessPoint,
+) -> Option<AccessPoint> {
     // Reconstruct the request from typed fields. Never follow an arbitrary URL.
     let mut request = client
         .get(format!("{base}/srun_portal_pc"))
@@ -510,6 +537,9 @@ async fn discover(client: &Client, base: &str, ip: Ipv4Addr) -> Option<AccessPoi
         .send()
         .await
         .ok()?;
+    if !page.status().is_success() {
+        return None;
+    }
     let bytes = bounded(page, 65536).await?;
     let confirmed = config(std::str::from_utf8(&bytes).ok()?, ip)?;
     (entry.id == confirmed.id).then_some(entry)
@@ -554,6 +584,12 @@ async fn read_status(
         .send()
         .await
         .ok()?;
+    if response.status() == 429 {
+        return Some(Session::Limited);
+    }
+    if !response.status().is_success() {
+        return None;
+    }
     let status = parse_session(&bounded(response, 32768).await?, ip);
     if status != Session::Offline {
         return Some(status);
@@ -570,7 +606,7 @@ struct External(Kind, Option<&'static str>, bool);
 type Verdict = (Kind, Option<&'static str>);
 fn combine(external: External, session: Session) -> Verdict {
     match session {
-        Session::Offline => (Kind::AuthRequired, Some("teaching")),
+        Session::Offline | Session::Verified => (Kind::AuthRequired, Some("teaching")),
         Session::Online | Session::Limited if external.2 => (Kind::Online, None),
         Session::Online | Session::Limited | Session::Mismatch if external.0 != Kind::Online => {
             (Kind::Degraded, None)
@@ -635,7 +671,7 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
         if zone == "dorm" || teaching_link.is_none() {
             return Session::Skipped;
         }
-        timeout(limit, query_session(&route, limit, &mut p.access))
+        timeout(limit * 2 / 3, query_session(&route, limit, &mut p.access))
             .await
             .ok()
             .flatten()
@@ -653,13 +689,29 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
         );
         probes(primary, secondary, limit).await
     };
-    let ((primary, secondary), session) = tokio::join!(external_check, session_check);
+    let ((primary, secondary), mut session) = tokio::join!(external_check, session_check);
+    let intercepted =
+        matches!(primary, Some(Signal::Srun(_))) || matches!(secondary, Some(Signal::Srun(_)));
+    if let Some(entry) = srun::candidate((primary, secondary), zone, session) {
+        let budget = (limit + limit / 8).saturating_sub(start.elapsed());
+        if budget >= Duration::from_millis(150) {
+            p.access = timeout(budget, srun::verify_on_route(&route, budget, entry))
+                .await
+                .ok()
+                .flatten();
+            if p.access.is_some() {
+                session = Session::Verified;
+            }
+        }
+    }
     let external = assess(zone, primary.unwrap_or(Signal::Miss), async {
         secondary.unwrap_or(Signal::Miss)
     })
     .await;
     let mut retry = None;
-    let (mut kind, found) = if external.1 == Some("dorm") && session == Session::Offline {
+    let dorm_conflict =
+        session == Session::Offline && [primary, secondary].contains(&Some(Signal::Portal("dorm")));
+    let (mut kind, found) = if dorm_conflict {
         (Kind::Degraded, None)
     } else {
         combine(external, session)
@@ -684,7 +736,11 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
             kind = Kind::Online;
         }
     }
-    if session == Session::Offline {
+    if session == Session::Verified {
+        p.detail = Some("IPv4 Srun portal verified over campus HTTPS");
+    } else if intercepted && matches!(session, Session::Unknown | Session::Skipped) {
+        p.detail = Some("IPv4 Srun redirect detected but not verified");
+    } else if session == Session::Offline {
         p.detail = Some("Teaching session offline and physical address verified");
     } else if session == Session::Limited {
         p.detail = Some("Campus session query limited; login paused");
@@ -731,12 +787,12 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
             None
         }
     };
-    p.diagnostics = json!({"recent":flags&8!=0,"primary":code(primary),"secondary":code(secondary),"retry":code(retry),"physical":route.interface.is_some(),"tunnel":default_virtual,"proxy":proxy,"fake":flags&4!=0,"adapter_dns":flags&1!=0,"system_dns":flags&2!=0,"internet":kind==Kind::Online||external.0==Kind::Online||external.2,"session":match session{Session::Limited=>"limited",Session::Skipped=>"skipped",Session::Online=>"online",Session::Offline=>"offline",Session::Unknown=>"unknown",Session::Mismatch=>"mismatch"},"access":p.access.is_some()});
+    p.diagnostics = json!({"recent":flags&8!=0,"primary":code(primary),"secondary":code(secondary),"retry":code(retry),"physical":route.interface.is_some(),"tunnel":default_virtual,"proxy":proxy,"fake":flags&4!=0,"adapter_dns":flags&1!=0,"system_dns":flags&2!=0,"internet":kind==Kind::Online||external.0==Kind::Online||external.2,"session":match session{Session::Verified=>"verified",Session::Limited=>"limited",Session::Skipped=>"skipped",Session::Online=>"online",Session::Offline=>"offline",Session::Unknown=>"unknown",Session::Mismatch=>"mismatch"},"access":p.access.is_some()});
     if session == Session::Online {
         p.zone = Some("teaching".into());
         p.network_id = teaching_link.as_ref().map(|l| l.id.clone());
     }
-    if session == Session::Offline && external.1 == Some("dorm") {
+    if dorm_conflict {
         p.detail = Some("Conflicting campus zones");
     }
     if kind == Kind::DnsFailure && flags & 4 != 0 {
@@ -1036,7 +1092,7 @@ mod session_tests {
         }
         assert_eq!(
             parse_session(br#"check({"error":"not_online_error","res":"ok"})"#, ip),
-            Session::Unknown
+            Session::Mismatch
         );
     }
     #[test]

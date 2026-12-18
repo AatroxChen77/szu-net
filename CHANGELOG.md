@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0-beta.4
+
+- Recognize private Srun IPv4 redirects with matching client addresses, including numbered index pages and desktop/mobile portal variants.
+- Check the campus HTTPS origin for a matching local address and access point when session status is unavailable. An unverified redirect is shown separately and never authorizes login.
+- Add redacted diagnostics and regression tests for reset connections, conflicting redirects and controller mismatches.
+
 ## 2.0.0-beta.3
 
 - Prefer Windows system DNS and its cache when a tunnel owns the default route. Keep the physical adapter for HTTP and HTTPS requests and retain adapter DNS fallback for slow or filtered answers.
