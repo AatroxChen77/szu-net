@@ -16,12 +16,18 @@ export type Snapshot = {
       | "fake"
       | "system_dns"
       | "adapter_dns"
+      | "recent"
       | "internet"
       | "access"
       | "default_route",
       boolean
     >
-  > & { session?: string };
+  > & {
+    session?: string;
+    primary?: string;
+    secondary?: string;
+    retry?: string;
+  };
   trusted_count?: number;
   trusted?: boolean;
   state: string;
@@ -127,8 +133,16 @@ const translations: Record<string, string> = {
   "Campus session address or zone mismatch":
     "校园网会话与本机地址或区域不符，已阻止认证",
   "Teaching session and Internet verified": "教学区已认证，互联网可达",
+  "Campus session query limited; login paused":
+    "学校限制了会话查询，暂停登录，两分钟后可重查",
   "Teaching session active but Internet probe failed":
     "教学区已认证，但外网检测失败",
+  "Teaching session active but Internet probe failed (both DNS lookups failed)":
+    "教学区已认证，主备外网域名均未解析成功",
+  "Teaching session active but Internet probe failed (timeout)":
+    "教学区已认证，外网探测超时",
+  "Teaching session active but Internet probe failed (transport)":
+    "教学区已认证，外网请求连接失败",
   "Teaching status unavailable and redirect unrecognized":
     "无法查询教学区认证状态，且未识别到校园网登录页",
   "Conflicting campus zones": "教学区和宿舍区信号冲突，已暂停本次认证",

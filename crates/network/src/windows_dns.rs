@@ -53,12 +53,109 @@ impl Cache {
     }
 }
 static CACHE: Mutex<Cache> = Mutex::new(Cache(Vec::new()));
+
+// Only a fresh, validated HTTP response can populate this short-lived
+// fallback. It is never consulted for campus status or login requests.
+#[derive(Clone, PartialEq, Eq)]
+struct Endpoint {
+    index: u32,
+    source: Ipv4Addr,
+    server: Option<Ipv4Addr>,
+    host: String,
+}
+#[derive(Default)]
+struct Recent(Vec<(Endpoint, Instant, SocketAddr)>);
+impl Recent {
+    fn get(&self, key: &Endpoint, now: Instant) -> Option<SocketAddr> {
+        self.0
+            .iter()
+            .find(|(k, until, _)| k == key && *until > now)
+            .map(|v| v.2)
+    }
+    fn remember(&mut self, key: Endpoint, now: Instant, addr: SocketAddr) {
+        if !matches!(addr.ip(),std::net::IpAddr::V4(ip) if crate::usable(ip)&&!ip.is_private())
+            || addr.port() != 80
+        {
+            return;
+        }
+        self.0.retain(|(k, until, _)| k != &key && *until > now);
+        if self.0.len() >= 4 {
+            self.0.remove(0);
+        }
+        self.0.push((key, now + Duration::from_secs(180), addr));
+    }
+}
+static RECENT: Mutex<Recent> = Mutex::new(Recent(Vec::new()));
+fn endpoint(route: &crate::Route, host: &str) -> Option<Endpoint> {
+    Some(Endpoint {
+        index: route.interface?,
+        source: route.ip,
+        server: route.dns,
+        host: host.into(),
+    })
+}
+pub(super) fn recent(route: &crate::Route, host: &str) -> Option<SocketAddr> {
+    RECENT
+        .lock()
+        .ok()?
+        .get(&endpoint(route, host)?, Instant::now())
+}
+pub(super) fn remember(route: &crate::Route, host: &str, addr: SocketAddr) {
+    if let (Some(key), Ok(mut recent)) = (endpoint(route, host), RECENT.lock()) {
+        recent.remember(key, Instant::now(), addr);
+    }
+}
+
+#[test]
+fn recent_probe_is_short_lived_and_scoped_to_the_link() {
+    let mut c = Recent::default();
+    let now = Instant::now();
+    let k = Endpoint {
+        index: 5,
+        source: Ipv4Addr::new(10, 0, 0, 2),
+        server: None,
+        host: "probe".into(),
+    };
+    for a in ["198.18.1.1:80", "192.168.1.1:80", "1.1.1.1:443"] {
+        c.remember(k.clone(), now, a.parse().unwrap());
+        assert!(c.get(&k, now).is_none());
+    }
+    let a = "1.1.1.1:80".parse().unwrap();
+    c.remember(k.clone(), now, a);
+    assert_eq!(c.get(&k, now), Some(a));
+    assert!(c
+        .get(
+            &Endpoint {
+                index: 6,
+                ..k.clone()
+            },
+            now
+        )
+        .is_none());
+    assert!(c
+        .get(
+            &Endpoint {
+                host: "other".into(),
+                ..k.clone()
+            },
+            now
+        )
+        .is_none());
+    assert!(c.get(&k, now + Duration::from_secs(180)).is_none());
+}
+
 pub(super) fn invalidate() {
+    if let Ok(mut r) = RECENT.lock() {
+        r.0.clear();
+    }
+    refresh();
+}
+pub(super) fn refresh() {
     if let Ok(mut c) = CACHE.lock() {
         c.0.clear();
     }
 }
-static REQUESTS: Semaphore = Semaphore::const_new(2);
+static REQUESTS: Semaphore = Semaphore::const_new(3);
 
 pub(super) async fn lookup(
     host: String,

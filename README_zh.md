@@ -2,7 +2,7 @@
 
 [English](README.md) · [旧版 Python 使用说明](README_v1_zh.md) · [Linux 服务部署](packaging/linux/README.md)
 
-深圳大学校园网守护工具。当前版本 **2.0.0-beta.1** 优先提供 Windows x64 预览，教学区实测和连续运行验收待完成。宿舍区、Linux 和 macOS 处于实验阶段。
+深圳大学校园网守护工具。当前版本 **2.0.0-beta.2** 优先提供 Windows x64 预览，教学区实测和连续运行验收待完成。宿舍区、Linux 和 macOS 处于实验阶段。
 
 ![概览页，使用模拟数据](assets/guardian-v2.png)
 

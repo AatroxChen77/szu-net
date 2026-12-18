@@ -81,26 +81,26 @@ impl Route {
         port: u16,
         budget: Duration,
     ) -> Option<(Vec<SocketAddr>, bool)> {
+        let system = async {
+            let addresses = tokio::net::lookup_host((host, port)).await.ok()?.collect();
+            Some((self.filter(addresses, 2)?, self.interface.is_some()))
+        };
         #[cfg(windows)]
         if let Some(index) = self.interface {
-            if let Ok(Some(addresses)) = timeout(
-                (budget / 2).min(Duration::from_millis(300)),
-                windows_dns::lookup(host.to_owned(), port, index, self.dns, self.ip),
+            let adapter = async {
+                let addresses =
+                    windows_dns::lookup(host.to_owned(), port, index, self.dns, self.ip).await?;
+                Some((self.filter(addresses, 1)?, false))
+            };
+            let (first, second) = timeout(
+                budget,
+                hedge(adapter, system, Duration::from_millis(120), Option::is_some),
             )
             .await
-            {
-                if let Some(clean) = self.filter(addresses, 1) {
-                    return Some((clean, false));
-                }
-            }
+            .ok()?;
+            return first.flatten().or_else(|| second.flatten());
         }
-        let addresses: Vec<_> = timeout(budget, tokio::net::lookup_host((host, port)))
-            .await
-            .ok()?
-            .ok()?
-            .filter(SocketAddr::is_ipv4)
-            .collect();
-        Some((self.filter(addresses, 2)?, self.interface.is_some()))
+        timeout(budget, system).await.ok()?
     }
 }
 
@@ -148,6 +148,67 @@ enum Signal {
     Foreign,
     Miss,
     Dns,
+    Timeout,
+    Transport,
+}
+
+fn code(signal: Option<Signal>) -> &'static str {
+    match signal {
+        None => "skipped",
+        Some(Signal::Pass) => "ok",
+        Some(Signal::Dns) => "dns",
+        Some(Signal::Timeout) => "timeout",
+        Some(Signal::Transport) => "transport",
+        Some(Signal::Portal(_)) => "portal",
+        Some(Signal::Foreign) => "redirect",
+        Some(Signal::Miss) => "response",
+    }
+}
+
+// Start the backup only on a slow or negative result. Drop the losing future
+// only on success. Negative signals must be combined to detect conflicts.
+async fn hedge<T>(
+    first: impl std::future::Future<Output = T>,
+    second: impl std::future::Future<Output = T>,
+    delay: Duration,
+    pass: impl Fn(&T) -> bool,
+) -> (Option<T>, Option<T>) {
+    tokio::pin!(first, second);
+    if let Ok(a) = timeout(delay, &mut first).await {
+        return if pass(&a) {
+            (Some(a), None)
+        } else {
+            (Some(a), Some(second.await))
+        };
+    }
+    tokio::select! {
+        biased;
+        a=&mut first=> if pass(&a){(Some(a),None)} else {(Some(a),Some(second.await))},
+        b=&mut second=> if pass(&b){(None,Some(b))} else {(Some(first.await),Some(b))},
+    }
+}
+
+async fn probes(
+    first: impl std::future::Future<Output = Signal>,
+    second: impl std::future::Future<Output = Signal>,
+    limit: Duration,
+) -> (Option<Signal>, Option<Signal>) {
+    let end = tokio::time::Instant::now() + limit;
+    hedge(
+        async {
+            tokio::time::timeout_at(end, first)
+                .await
+                .unwrap_or(Signal::Timeout)
+        },
+        async {
+            tokio::time::timeout_at(end, second)
+                .await
+                .unwrap_or(Signal::Timeout)
+        },
+        Duration::from_millis(240).min(limit / 4),
+        |v| *v == Signal::Pass,
+    )
+    .await
 }
 
 fn redirect(location: &str) -> Signal {
@@ -193,21 +254,47 @@ async fn check(
         return Signal::Miss;
     };
     // Pin this resolution so the request cannot resolve through another interface.
-    let Ok(Some((v4, fallback))) = timeout(limit * 3 / 4, route.resolve(host, 80, limit)).await
-    else {
-        return Signal::Dns;
+    let resolution = timeout(limit * 3 / 4, route.resolve(host, 80, limit))
+        .await
+        .ok()
+        .flatten();
+    let (v4, stale) = match resolution {
+        Some((addresses, system)) => {
+            *used_system_dns = system;
+            (addresses, false)
+        }
+        None => {
+            #[cfg(windows)]
+            if let Some(addr) = windows_dns::recent(route, host) {
+                route.flags.fetch_or(8, Ordering::Relaxed);
+                (vec![addr], true)
+            } else {
+                return Signal::Dns;
+            }
+            #[cfg(not(windows))]
+            return Signal::Dns;
+        }
     };
-    *used_system_dns = fallback;
     let Ok(client) = builder(route.ip, limit.saturating_sub(start.elapsed()))
         .resolve_to_addrs(host, &v4)
         .build()
     else {
         return Signal::Miss;
     };
-    let Ok(response) = client.get(url).send().await else {
-        return Signal::Miss;
+    let response = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return if e.is_timeout() {
+                Signal::Timeout
+            } else {
+                Signal::Transport
+            }
+        }
     };
     if response.status().is_redirection() {
+        if stale {
+            return Signal::Dns;
+        }
         return response
             .headers()
             .get("location")
@@ -215,6 +302,8 @@ async fn check(
             .map(redirect)
             .unwrap_or(Signal::Foreign);
     }
+    #[cfg(windows)]
+    let peer = response.remote_addr();
     let passed = match expected {
         None => response.status() == 204,
         Some(body) => {
@@ -222,6 +311,12 @@ async fn check(
         }
     };
     if passed {
+        #[cfg(windows)]
+        if !stale {
+            if let Some(addr) = peer.filter(|addr| v4.contains(addr)) {
+                windows_dns::remember(route, host, addr);
+            }
+        }
         Signal::Pass
     } else {
         Signal::Miss
@@ -254,6 +349,7 @@ async fn assess(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Session {
+    Limited,
     Skipped,
     Online,
     Offline,
@@ -282,6 +378,7 @@ fn parse_session(body: &[u8], ip: Ipv4Addr) -> Session {
         return Session::Unknown;
     }
     match error.or(res) {
+        Some("speed_limit_error") => Session::Limited,
         Some("ok") if data["online_ip"].as_str().and_then(|s| s.parse().ok()) == Some(ip) => {
             Session::Online
         }
@@ -402,17 +499,30 @@ async fn discover(client: &Client, base: &str, ip: Ipv4Addr) -> Option<AccessPoi
     (entry.id == confirmed.id).then_some(entry)
 }
 
+static LIMITED_UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
 async fn query_session(
     route: &Route,
     limit: Duration,
     access: &mut Option<AccessPoint>,
 ) -> Option<Session> {
+    if LIMITED_UNTIL
+        .lock()
+        .ok()?
+        .is_some_and(|end| Instant::now() < end)
+    {
+        return Some(Session::Limited);
+    }
     let (addresses, _) = route.resolve(TEACHING_HOST, 443, limit).await?;
     let client = builder(route.ip, limit)
         .resolve_to_addrs(TEACHING_HOST, &addresses)
         .build()
         .ok()?;
-    read_status(&client, BASE, route.ip, access).await
+    let status = read_status(&client, BASE, route.ip, access).await?;
+    if status == Session::Limited {
+        *LIMITED_UNTIL.lock().ok()? = Some(Instant::now() + Duration::from_secs(120));
+    }
+    Some(status)
 }
 
 const BASE: &str = "https://net.szu.edu.cn";
@@ -445,8 +555,10 @@ type Verdict = (Kind, Option<&'static str>);
 fn combine(external: External, session: Session) -> Verdict {
     match session {
         Session::Offline => (Kind::AuthRequired, Some("teaching")),
-        Session::Online if external.2 => (Kind::Online, None),
-        Session::Online | Session::Mismatch if external.0 != Kind::Online => (Kind::Degraded, None),
+        Session::Online | Session::Limited if external.2 => (Kind::Online, None),
+        Session::Online | Session::Limited | Session::Mismatch if external.0 != Kind::Online => {
+            (Kind::Degraded, None)
+        }
         _ => (external.0, external.1),
     }
 }
@@ -513,17 +625,22 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     };
     const PRIMARY: &str = "http://connect.rom.miui.com/generate_204";
     let external_check = async {
-        let primary = check(&route, PRIMARY, None, limit / 2, &mut primary_system_dns).await;
+        let primary = check(&route, PRIMARY, None, limit, &mut primary_system_dns);
         let secondary = check(
             &route,
             "http://www.msftconnecttest.com/connecttest.txt",
             Some(b"Microsoft Connect Test"),
-            limit / 2,
+            limit,
             &mut secondary_system_dns,
         );
-        assess(zone, primary, secondary).await
+        probes(primary, secondary, limit).await
     };
-    let (external, session) = tokio::join!(external_check, session_check);
+    let ((primary, secondary), session) = tokio::join!(external_check, session_check);
+    let external = assess(zone, primary.unwrap_or(Signal::Miss), async {
+        secondary.unwrap_or(Signal::Miss)
+    })
+    .await;
+    let mut retry = None;
     let (mut kind, found) = if external.1 == Some("dorm") && session == Session::Offline {
         (Kind::Degraded, None)
     } else {
@@ -537,26 +654,40 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
         && remaining >= Duration::from_millis(200)
     {
         let budget = remaining.min(Duration::from_millis(1200));
-        if matches!(
+        retry = Some(
             timeout(
                 budget,
-                check(&route, PRIMARY, None, budget, &mut primary_system_dns)
+                check(&route, PRIMARY, None, budget, &mut primary_system_dns),
             )
-            .await,
-            Ok(Signal::Pass)
-        ) {
+            .await
+            .unwrap_or(Signal::Timeout),
+        );
+        if retry == Some(Signal::Pass) {
             kind = Kind::Online;
         }
     }
     if session == Session::Offline {
         p.detail = Some("Teaching session offline and physical address verified");
+    } else if session == Session::Limited {
+        p.detail = Some("Campus session query limited; login paused");
     } else if session == Session::Mismatch {
         p.detail = Some("Campus session address or zone mismatch");
     } else if session == Session::Online {
         p.detail = Some(if kind == Kind::Online {
             "Teaching session and Internet verified"
         } else {
-            "Teaching session active but Internet probe failed"
+            match (primary, secondary) {
+                (Some(Signal::Dns), Some(Signal::Dns)) => {
+                    "Teaching session active but Internet probe failed (both DNS lookups failed)"
+                }
+                (Some(Signal::Timeout), _) | (_, Some(Signal::Timeout)) => {
+                    "Teaching session active but Internet probe failed (timeout)"
+                }
+                (Some(Signal::Transport), _) | (_, Some(Signal::Transport)) => {
+                    "Teaching session active but Internet probe failed (transport)"
+                }
+                _ => "Teaching session active but Internet probe failed",
+            }
         });
     } else if session == Session::Unknown && kind == Kind::OutsideCampus {
         p.detail = Some("Teaching status unavailable and redirect unrecognized");
@@ -582,7 +713,7 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
             None
         }
     };
-    p.diagnostics = json!({"physical":route.interface.is_some(),"tunnel":default_virtual,"proxy":proxy,"fake":flags&4!=0,"adapter_dns":flags&1!=0,"system_dns":flags&2!=0,"internet":kind==Kind::Online||external.0==Kind::Online||external.2,"session":match session{Session::Skipped=>"skipped",Session::Online=>"online",Session::Offline=>"offline",Session::Unknown=>"unknown",Session::Mismatch=>"mismatch"},"access":p.access.is_some()});
+    p.diagnostics = json!({"recent":flags&8!=0,"primary":code(primary),"secondary":code(secondary),"retry":code(retry),"physical":route.interface.is_some(),"tunnel":default_virtual,"proxy":proxy,"fake":flags&4!=0,"adapter_dns":flags&1!=0,"system_dns":flags&2!=0,"internet":kind==Kind::Online||external.0==Kind::Online||external.2,"session":match session{Session::Limited=>"limited",Session::Skipped=>"skipped",Session::Online=>"online",Session::Offline=>"offline",Session::Unknown=>"unknown",Session::Mismatch=>"mismatch"},"access":p.access.is_some()});
     if session == Session::Online {
         p.zone = Some("teaching".into());
         p.network_id = teaching_link.as_ref().map(|l| l.id.clone());
@@ -596,9 +727,9 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     if matches!(
         kind,
         Kind::DnsFailure | Kind::Degraded | Kind::OutsideCampus
-    ) || session == Session::Unknown
-    {
-        invalidate_dns();
+    ) {
+        #[cfg(windows)]
+        windows_dns::refresh();
     }
     p.kind = kind;
     p.latency_ms = Some(start.elapsed().as_millis() as u64);
@@ -722,6 +853,9 @@ pub async fn confirmed_client(
 }
 
 pub fn invalidate_dns() {
+    if let Ok(mut until) = LIMITED_UNTIL.lock() {
+        *until = None;
+    }
     #[cfg(windows)]
     windows_dns::invalidate();
 }
@@ -1019,4 +1153,100 @@ mod regression {
         }
         assert_eq!(r.flags.load(Ordering::Relaxed), 7);
     }
+}
+
+// Deterministic DNS and probe timing, without touching the network.
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+    use Signal::*;
+    async fn after(ms: u64, value: Signal) -> Signal {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        value
+    }
+    #[tokio::test(start_paused = true)]
+    async fn limited_status_never_authorizes_login() {
+        let limited = parse_session(
+            br#"{"res":"speed_limit_error","error":"speed_limit_error"}"#,
+            Ipv4Addr::LOCALHOST,
+        );
+        assert_eq!(limited, Session::Limited);
+        let portal = assess("auto", Portal("teaching"), async { Portal("teaching") }).await;
+        assert_eq!(combine(portal, limited), (Kind::Degraded, None));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn normal_path_never_starts_backup() {
+        assert_eq!(
+            probes(
+                after(90, Pass),
+                async { panic!("unnecessary request") },
+                Duration::from_millis(2400)
+            )
+            .await,
+            (Some(Pass), None)
+        );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn late_adapter_dns_survives_failed_system_lookup() {
+        let result = hedge(
+            after(1250, Pass),
+            after(50, Dns),
+            Duration::from_millis(120),
+            |v| *v == Pass,
+        )
+        .await;
+        assert_eq!(result, (Some(Pass), Some(Dns)));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn slow_primary_or_backup_can_still_verify() {
+        let limit = Duration::from_millis(2400);
+        assert_eq!(
+            probes(after(1600, Pass), after(100, Dns), limit).await,
+            (Some(Pass), Some(Dns))
+        );
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            probes(after(5000, Dns), after(1400, Pass), limit).await,
+            (None, Some(Pass))
+        );
+        assert!(start.elapsed() < limit);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn retain_both_negative_results_and_bound_the_deadline() {
+        let limit = Duration::from_millis(2400);
+        let conflicting = (Portal("teaching"), Portal("dorm"));
+        assert_eq!(
+            probes(after(500, conflicting.0), after(10, conflicting.1), limit).await,
+            (Some(conflicting.0), Some(conflicting.1))
+        );
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            probes(after(5000, Pass), after(5000, Pass), limit).await,
+            (Some(Timeout), Some(Timeout))
+        );
+        assert!(start.elapsed() <= limit + Duration::from_millis(2));
+        assert_eq!(
+            probes(after(800, Dns), after(1000, Dns), limit).await,
+            (Some(Dns), Some(Dns))
+        );
+    }
+}
+
+// Observe only external endpoints without polling the campus session API.
+#[tokio::test]
+#[ignore]
+async fn live_external_series() {
+    let mut verified = 0;
+    for i in 0..13 {
+        if i != 0 {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+        let p = probe("dorm", Duration::from_secs(3)).await;
+        eprintln!(
+            "sample {i} {:?} {:?} {}",
+            p.kind, p.latency_ms, p.diagnostics
+        );
+        verified += usize::from(p.diagnostics["internet"] == true);
+    }
+    assert_eq!(verified, 13);
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0-beta.2
+
+- Allow slow adapter DNS replies to complete while trying system DNS. Start a backup Internet check after 240 ms under a shared deadline.
+- On DNS failure, retry external checks against a recently verified peer on the same link for up to three minutes. Never use this fallback for login. Pause authentication for two minutes on a campus session rate-limit response.
+- Report primary, backup and retry results separately in Windows diagnostics without storing addresses or response bodies.
+
 ## 2.0.0-beta.1
 
 - Begin Windows stability testing with resumable, time-limited process sampling and redacted network diagnostics.

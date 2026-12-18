@@ -324,7 +324,18 @@ export function Diagnostics(props: GuidedProps) {
   const d = s.diagnostics;
   const flag = (value?: boolean) =>
     value == null ? "—" : value ? t("是", "Yes") : t("否", "No");
+  const results: Record<string, string> = {
+    ok: t("通过", "Passed"),
+    dns: t("DNS 失败", "DNS failed"),
+    timeout: t("超时", "Timed out"),
+    transport: t("连接失败", "Connection failed"),
+    portal: t("校园网登录页", "Campus portal"),
+    redirect: t("未知跳转", "Unknown redirect"),
+    response: t("响应异常", "Unexpected response"),
+    skipped: t("未执行或已取消", "Skipped or cancelled"),
+  };
   const sessions: Record<string, string> = {
+    limited: t("查询受限，暂停登录", "Rate limited, login paused"),
     online: t("已认证", "Active"),
     offline: t("已离线", "Offline"),
     mismatch: t("地址或区域冲突", "Address or zone mismatch"),
@@ -351,11 +362,20 @@ export function Diagnostics(props: GuidedProps) {
         ],
         [t("已绑定物理网卡", "Physical adapter selected"), flag(d?.physical)],
         [t("守护直连外网可达", "Direct Internet reachable"), flag(d?.internet)],
+        [t("主探测", "Primary probe"), results[d?.primary ?? ""]],
+        [t("备用探测", "Backup probe"), results[d?.secondary ?? ""]],
+        [t("外网重试", "Internet retry"), results[d?.retry ?? ""]],
         [t("虚拟网卡为默认路由", "Virtual default route"), flag(d?.tunnel)],
         [t("Windows 手动代理", "Windows manual proxy"), flag(d?.proxy)],
         [
           t("DNS 解析来源", "DNS source"),
           [
+            d?.recent
+              ? t(
+                  "DNS 失败，已尝试近期地址",
+                  "DNS failed, tried recent address",
+                )
+              : "",
             d?.adapter_dns ? t("网卡", "Adapter") : "",
             d?.system_dns ? t("系统", "System") : "",
             d?.fake ? t("已过滤 Fake-IP", "Fake-IP filtered") : "",

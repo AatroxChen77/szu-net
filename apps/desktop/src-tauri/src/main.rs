@@ -51,6 +51,7 @@ fn sanitized(s: &Value) -> Value {
         "proxy",
         "fake",
         "adapter_dns",
+        "recent",
         "system_dns",
         "internet",
         "access",
@@ -62,9 +63,25 @@ fn sanitized(s: &Value) -> Value {
     }
     if matches!(
         d["session"].as_str(),
-        Some("online" | "offline" | "mismatch" | "unknown" | "skipped")
+        Some("limited" | "online" | "offline" | "mismatch" | "unknown" | "skipped")
     ) {
         diagnostics["session"] = d["session"].clone();
+    }
+    for key in ["primary", "secondary", "retry"] {
+        if matches!(
+            d[key].as_str(),
+            Some(
+                "ok" | "dns"
+                    | "timeout"
+                    | "transport"
+                    | "portal"
+                    | "redirect"
+                    | "response"
+                    | "skipped"
+            )
+        ) {
+            diagnostics[key] = d[key].clone();
+        }
     }
     json!({"diagnostics":diagnostics,"version":s["version"],"state":s["state"],"zone":s["zone"],"last_check":s["last_check"],"latency_ms":s["latency_ms"]})
 }
@@ -326,9 +343,10 @@ mod tests {
     #[test]
     fn report_whitelists_metadata() {
         let value = super::sanitized(
-            &serde_json::json!({"diagnostics":{"fake":true,"session":"private","secret":"private"},"username":"private","detail":"private","network_id":"private","state":"Online","config":{"dorm_network":"private"}}),
+            &serde_json::json!({"diagnostics":{"fake":true,"primary":"dns","secondary":"private","session":"private","secret":"private"},"username":"private","detail":"private","network_id":"private","state":"Online","config":{"dorm_network":"private"}}),
         );
         assert_eq!(value["state"], "Online");
+        assert_eq!(value["diagnostics"]["primary"], "dns");
         assert_eq!(value["diagnostics"]["fake"], true);
         assert!(!value.to_string().contains("private"));
     }
