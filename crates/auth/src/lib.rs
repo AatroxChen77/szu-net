@@ -3,7 +3,7 @@ mod srun;
 use reqwest::Client;
 use serde_json::Value;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use szu_network::{bounded, confirmed_source, direct};
+use szu_network::{bounded, confirmed_client};
 
 const CHALLENGE: &str = "https://net.szu.edu.cn/cgi-bin/get_challenge";
 const PORTAL: &str = "https://net.szu.edu.cn/cgi-bin/srun_portal";
@@ -176,11 +176,8 @@ pub async fn login(
     }
     tokio::time::timeout(timeout, async {
         let limit = (timeout / 2).min(Duration::from_secs(5));
-        let Some(ip) = confirmed_source(zone, network_id, limit).await else {
+        let Some((ip, client)) = confirmed_client(zone, network_id, limit, timeout).await else {
             return Outcome::Blocked;
-        };
-        let Some(client) = direct(ip, timeout) else {
-            return Outcome::Transient;
         };
         let ip = ip.to_string();
         let result = match zone {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0-alpha.7
+
+- Prefer adapter-specific DNS for Windows teaching-zone traffic, with a bounded fallback to system DNS.
+- Keep connectivity probes and HTTPS portal requests bound to the same source address, independent of the system HTTP proxy.
+- Report ambiguous physical adapter selection when a tunnel owns the default route.
+
 ## 2.0.0-alpha.6
 
 - Bind Windows teaching-zone probes to the physical adapter when the default route uses a tunnel and only one eligible physical source exists.

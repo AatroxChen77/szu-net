@@ -106,11 +106,20 @@ const translations: Record<string, string> = {
   "Checking connectivity": "正在检测网络连接",
   "Internet reachable": "可访问互联网",
   "Campus login required": "需要登录校园网",
+  "Tunnel is the default route and no unique physical adapter was found":
+    "默认路由走隧道，未找到唯一可用的物理网卡",
   "Connectivity probe timed out": "网络检测超时",
-  "Probe redirects did not confirm the configured campus zone": "重定向未能确认配置的校园网区域",
-  "Campus portal detected but its network route could not be verified": "已发现校园网认证页，但无法验证网卡路由",
-  "Internet reachable through the physical adapter": "已通过物理网卡确认互联网可达",
+  "Probe redirects did not confirm the configured campus zone":
+    "重定向未能确认配置的校园网区域",
+  "Campus portal detected but its network route could not be verified":
+    "已发现校园网认证页，但无法验证网卡路由",
+  "Internet reachable through the physical adapter with system DNS":
+    "使用系统 DNS 解析后，已通过物理网卡确认联网",
+  "Internet reachable through the physical adapter":
+    "已通过物理网卡确认互联网可达",
   "Campus network not confirmed": "未确认当前为校园网",
+  "Physical and system DNS could not resolve a connectivity probe":
+    "物理网卡与系统 DNS 均未能解析检测地址，请检查 VPN 的 DNS 设置",
   "DNS lookup failed": "域名解析失败",
   "No usable route": "没有可用的网络路由",
   "Probe results inconclusive": "检测结果不一致",

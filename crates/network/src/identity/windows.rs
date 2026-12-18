@@ -1,4 +1,4 @@
-use super::choose_link;
+use super::{choose_link, TeachingLink, TeachingSelection};
 use netdev::ipnet::Ipv4Net;
 use sha2::{Digest, Sha256};
 use std::{mem::size_of, net::Ipv4Addr, ptr};
@@ -28,7 +28,7 @@ fn read_ipv4(address: &SOCKET_ADDRESS) -> Option<Ipv4Addr> {
     ))
 }
 
-pub(super) fn teaching_link(default: Ipv4Addr) -> Option<(Ipv4Addr, String)> {
+pub(super) fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
     // GetAdaptersAddresses returns an aligned buffer with linked lists of IPv4
     // addresses and gateways. Unlike router discovery it does not send ARP.
     let mut bytes = 15 * 1024;
@@ -56,21 +56,33 @@ pub(super) fn teaching_link(default: Ipv4Addr) -> Option<(Ipv4Addr, String)> {
         // collection completes and no pointer escapes this function.
         let mut current = first;
         let mut candidates = Vec::new();
+        let mut default_virtual = false;
         while let Some(adapter) = unsafe { current.as_ref() } {
             current = adapter.Next;
             if adapter.OperStatus != IfOperStatusUp {
                 continue;
             }
+            let index = unsafe { adapter.Anonymous1.Anonymous.IfIndex };
             // SAFETY: the index is from the OS IPv4 table. GetIfEntry2 can
             // fill the initialized C struct without retaining its pointer.
             let hardware = unsafe {
                 let mut row: MIB_IF_ROW2 = std::mem::zeroed();
-                row.InterfaceIndex = adapter.Anonymous1.Anonymous.IfIndex;
+                row.InterfaceIndex = index;
                 const HARDWARE_INTERFACE: u8 = 1;
-                GetIfEntry2(&mut row) == 0
-                    && row.InterfaceAndOperStatusFlags._bitfield & HARDWARE_INTERFACE != 0
+                (GetIfEntry2(&mut row) == 0)
+                    .then_some(row.InterfaceAndOperStatusFlags._bitfield & HARDWARE_INTERFACE != 0)
             };
-            if !hardware {
+            if hardware != Some(true) {
+                if hardware == Some(false) {
+                    let mut entry = adapter.FirstUnicastAddress;
+                    while let Some(unicast) = unsafe { entry.as_ref() } {
+                        if read_ipv4(&unicast.Address) == Some(default) {
+                            default_virtual = true;
+                            break;
+                        }
+                        entry = unicast.Next;
+                    }
+                }
                 continue;
             }
             let Some(gateway) = (unsafe { adapter.FirstGatewayAddress.as_ref() }) else {
@@ -101,11 +113,21 @@ pub(super) fn teaching_link(default: Ipv4Addr) -> Option<(Ipv4Addr, String)> {
                 if subnet.contains(&gateway) {
                     let luid = unsafe { adapter.Luid.Value };
                     let identity = format!("teaching|{luid}|{subnet}|{gateway}");
-                    candidates.push((ip, format!("{:x}", Sha256::digest(identity))));
+                    candidates.push((
+                        ip,
+                        TeachingLink {
+                            ip,
+                            index,
+                            id: format!("{:x}", Sha256::digest(identity)),
+                        },
+                    ));
                 }
             }
         }
-        return choose_link(default, candidates.into_iter());
+        return Some(TeachingSelection {
+            link: choose_link(default, candidates.into_iter()).map(|(_, link)| link),
+            default_virtual,
+        });
     }
     None
 }

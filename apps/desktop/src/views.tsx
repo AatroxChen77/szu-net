@@ -73,7 +73,9 @@ function Guidance({ s, t, settings }: GuidedProps) {
       "Check the network and zone. No supported campus portal was identified.",
     ),
     Degraded:
-      s.detail === "Cannot persist authentication guard"
+      s.detail === "Cannot persist authentication guard" ||
+      s.detail ===
+        "Tunnel is the default route and no unique physical adapter was found"
         ? translate(t, s.detail)
         : t(
             "连接检测结果不一致。请用浏览器检查能否访问外网。",

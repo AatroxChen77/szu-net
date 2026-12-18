@@ -8,9 +8,21 @@ use tokio::sync::Semaphore;
 // handle but cannot cancel a synchronous interface or ARP query.
 static DISCOVERY: Semaphore = Semaphore::const_new(1);
 
+pub(super) struct TeachingLink {
+    pub ip: Ipv4Addr,
+    pub index: u32,
+    pub id: String,
+}
+
+#[cfg(windows)]
+pub(super) struct TeachingSelection {
+    pub link: Option<TeachingLink>,
+    pub default_virtual: bool,
+}
+
 // Teaching auth always uses HTTPS and does not persist per-network consent.
 #[cfg(windows)]
-pub(super) async fn teaching_link(default: Ipv4Addr) -> Option<(Ipv4Addr, String)> {
+pub(super) async fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
     let permit = DISCOVERY.try_acquire().ok()?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
