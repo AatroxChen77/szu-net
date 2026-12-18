@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-alpha.6
+
+- Bind Windows teaching-zone probes to the physical adapter when the default route uses a tunnel and only one eligible physical source exists.
+- Record why an observed portal did not qualify for automatic sign-in and recheck an inconclusive campus result after five seconds.
+
 ## 2.0.0-alpha.5
 
 - Added a release acceptance driver for exercising native update and rollback against published Windows previews.

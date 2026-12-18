@@ -199,6 +199,14 @@ impl Guardian {
         });
     }
     fn schedule(&mut self, decision: Decision, mode: Mode) {
+        self.schedule_probe(decision, mode, None);
+    }
+    fn schedule_probe(
+        &mut self,
+        decision: Decision,
+        mode: Mode,
+        probe: Option<(State, &'static str)>,
+    ) {
         let Decision::Wait(state, delay) = decision else {
             unreachable!()
         };
@@ -214,6 +222,9 @@ impl Guardian {
             State::Verifying => "Login accepted, verifying connectivity",
             _ => "Waiting",
         };
+        let detail = probe
+            .filter(|(observed, _)| *observed == state)
+            .map_or(detail, |(_, detail)| detail);
         self.set(state, detail);
         let delay = if state == State::Backoff {
             delay.min(self.cfg.interval)
@@ -281,17 +292,24 @@ impl Guardian {
                     && mode == Mode::Guard
                     && matches!(
                         state,
-                        State::DnsFailure | State::Degraded | State::NoNetwork
+                        State::DnsFailure
+                            | State::Degraded
+                            | State::NoNetwork
+                            | State::OutsideCampus
                     )
                     && !self.suspicious
                 {
                     self.suspicious = true;
-                    self.schedule(Decision::Wait(state, 5), mode);
+                    self.schedule_probe(
+                        Decision::Wait(state, 5),
+                        mode,
+                        p.detail.map(|detail| (state, detail)),
+                    );
                     return;
                 }
                 self.suspicious = matches!(
                     state,
-                    State::DnsFailure | State::Degraded | State::NoNetwork
+                    State::DnsFailure | State::Degraded | State::NoNetwork | State::OutsideCampus
                 );
                 let zone = self.detected.as_deref().unwrap_or_default();
                 let allowed = mode != Mode::Diagnostic
@@ -327,7 +345,7 @@ impl Guardian {
                             )
                         });
                     }
-                    wait => self.schedule(wait, mode),
+                    wait => self.schedule_probe(wait, mode, p.detail.map(|detail| (state, detail))),
                 }
             }
         }

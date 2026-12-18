@@ -25,6 +25,7 @@ pub struct Probe {
     pub zone: Option<String>,
     pub network_id: Option<String>,
     pub latency_ms: Option<u64>,
+    pub detail: Option<&'static str>,
 }
 
 const DORM: Ipv4Addr = Ipv4Addr::new(172, 30, 255, 42);
@@ -175,11 +176,29 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Ipv4Addr>) {
         zone: None,
         network_id: None,
         latency_ms: None,
+        detail: None,
     };
-    let Some(ip) = source(Ipv4Addr::new(1, 1, 1, 1)) else {
+    let Some(default_ip) = source(Ipv4Addr::new(1, 1, 1, 1)) else {
         return (p, None);
     };
 
+    // The OS default can be a tunnel. In explicit teaching mode, bind the
+    // probes to the actual Ethernet or Wi-Fi source when it is unambiguous.
+    let teaching_link: Option<(Ipv4Addr, String)> = {
+        #[cfg(windows)]
+        {
+            if zone == "teaching" {
+                identity::teaching_link(default_ip).await
+            } else {
+                None
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    };
+    let ip = teaching_link.as_ref().map_or(default_ip, |link| link.0);
     let primary = check(
         ip,
         "http://connect.rom.miui.com/generate_204",
@@ -194,14 +213,28 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Ipv4Addr>) {
         limit / 2,
     );
     let (kind, found) = assess(zone, primary, secondary).await;
+    if kind == Kind::OutsideCampus {
+        p.detail = Some("Probe redirects did not confirm the configured campus zone");
+    } else if kind == Kind::Online && ip != default_ip {
+        p.detail = Some("Internet reachable through the physical adapter");
+    }
     p.kind = kind;
     p.latency_ms = Some(start.elapsed().as_millis() as u64);
     if let Some(found) = found {
-        p.network_id = identity::identify(ip, found == "dorm").await;
+        p.network_id = match teaching_link {
+            Some((_, id)) if found == "teaching" => Some(id),
+            #[cfg(windows)]
+            _ if found == "teaching" => identity::teaching_link(default_ip)
+                .await
+                .filter(|(selected, _)| *selected == ip)
+                .map(|(_, id)| id),
+            _ => identity::identify(ip, found == "dorm").await,
+        };
         if p.network_id.is_none()
             || (found == "dorm" && (!ip.is_private() || source(DORM) != Some(ip)))
         {
             p.kind = Kind::OutsideCampus;
+            p.detail = Some("Campus portal detected but its network route could not be verified");
         } else {
             p.zone = Some(found.to_owned());
         }
@@ -218,6 +251,7 @@ pub async fn probe(zone: &str, limit: Duration) -> Probe {
             zone: None,
             network_id: None,
             latency_ms: None,
+            detail: Some("Connectivity probe timed out"),
         })
 }
 
@@ -232,7 +266,7 @@ pub async fn confirmed_source(zone: &str, id: &str, limit: Duration) -> Option<I
     {
         return None;
     }
-    // inspect has freshly revalidated the fingerprint after both probes.
+    // Revalidation uses a new interface snapshot and source-bound probes.
     ip
 }
 

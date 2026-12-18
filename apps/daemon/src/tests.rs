@@ -19,6 +19,7 @@ fn observation(kind: Kind, mode: Mode) -> Event {
             zone: Some("dorm".into()),
             network_id: Some("f".repeat(64)),
             latency_ms: Some(100),
+            detail: None,
         },
         mode,
     )

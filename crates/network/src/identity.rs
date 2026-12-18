@@ -8,6 +8,41 @@ use tokio::sync::Semaphore;
 // handle but cannot cancel a synchronous interface or ARP query.
 static DISCOVERY: Semaphore = Semaphore::const_new(1);
 
+// Teaching auth always uses HTTPS and does not persist per-network consent.
+#[cfg(windows)]
+pub(super) async fn teaching_link(default: Ipv4Addr) -> Option<(Ipv4Addr, String)> {
+    let permit = DISCOVERY.try_acquire().ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        windows::teaching_link(default)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(any(windows, test))]
+fn choose_link<T>(
+    default: Ipv4Addr,
+    mut candidates: impl Iterator<Item = (Ipv4Addr, T)>,
+) -> Option<(Ipv4Addr, T)> {
+    let first = candidates.next()?;
+    if first.0 == default {
+        return Some(first);
+    }
+    let mut ambiguous = false;
+    for candidate in candidates {
+        if candidate.0 == default {
+            return Some(candidate);
+        }
+        ambiguous = true;
+    }
+    (!ambiguous).then_some(first)
+}
+
 pub(super) async fn identify(ip: Ipv4Addr, dorm: bool) -> Option<String> {
     let permit = DISCOVERY.try_acquire().ok()?;
     tokio::task::spawn_blocking(move || {
@@ -129,6 +164,25 @@ mod tests {
         assert!(linux_neighbor("eth0", DORM, routes, &arp.replace("eth0", "eth1")).is_none());
         let extra = format!("{routes}\neth0 00000000 020114AC 0003 0 0 1 00000000");
         assert!(linux_neighbor("eth0", DORM, &extra, arp).is_none());
+    }
+
+    #[test]
+    fn prefers_physical_default_or_one_unambiguous_fallback() {
+        let ethernet = Ipv4Addr::new(10, 0, 0, 2);
+        let wifi = Ipv4Addr::new(10, 1, 0, 2);
+        let tunnel = Ipv4Addr::new(100, 64, 0, 1);
+        assert_eq!(
+            choose_link(tunnel, [(ethernet, "ethernet")].into_iter()),
+            Some((ethernet, "ethernet"))
+        );
+        assert_eq!(
+            choose_link(tunnel, [(ethernet, 1), (wifi, 2)].into_iter()),
+            None
+        );
+        assert_eq!(
+            choose_link(wifi, [(ethernet, 1), (wifi, 2)].into_iter()),
+            Some((wifi, 2))
+        );
     }
 
     #[test]

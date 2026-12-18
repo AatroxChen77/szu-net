@@ -11,3 +11,6 @@ sha2 = "0.10"
 netdev = "0.35"
 if-watch = {version = "3.2", features = ["tokio"]}
 futures-util = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

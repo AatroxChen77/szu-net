@@ -52,7 +52,7 @@ export const states: Record<string, string[]> = {
   Verifying: ["验证连接中", "Verifying"],
   Backoff: ["等待重试", "Retry scheduled"],
   CredentialsInvalid: ["凭据无效", "Invalid credentials"],
-  OutsideCampus: ["校外网络", "Off campus"],
+  OutsideCampus: ["未确认校园网", "Campus network unconfirmed"],
   Paused: ["守护已暂停", "Paused"],
 };
 export const zones: Record<string, string[]> = {
@@ -106,6 +106,10 @@ const translations: Record<string, string> = {
   "Checking connectivity": "正在检测网络连接",
   "Internet reachable": "可访问互联网",
   "Campus login required": "需要登录校园网",
+  "Connectivity probe timed out": "网络检测超时",
+  "Probe redirects did not confirm the configured campus zone": "重定向未能确认配置的校园网区域",
+  "Campus portal detected but its network route could not be verified": "已发现校园网认证页，但无法验证网卡路由",
+  "Internet reachable through the physical adapter": "已通过物理网卡确认互联网可达",
   "Campus network not confirmed": "未确认当前为校园网",
   "DNS lookup failed": "域名解析失败",
   "No usable route": "没有可用的网络路由",
