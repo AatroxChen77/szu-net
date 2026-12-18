@@ -1,6 +1,12 @@
 //! Derive consent only from a single physical interface with a known next hop.
-use crate::{fingerprint, source, DORM};
-use netdev::{Interface, MacAddr};
+#[cfg(any(not(windows), test))]
+use crate::DORM;
+#[cfg(not(windows))]
+use crate::{fingerprint, source};
+#[cfg(not(windows))]
+use netdev::Interface;
+#[cfg(any(not(windows), test))]
+use netdev::MacAddr;
 use std::net::Ipv4Addr;
 use tokio::sync::Semaphore;
 
@@ -11,6 +17,10 @@ static DISCOVERY: Semaphore = Semaphore::const_new(1);
 pub(super) struct TeachingLink {
     pub ip: Ipv4Addr,
     pub index: u32,
+    #[cfg(windows)]
+    pub dns: Option<Ipv4Addr>,
+    #[cfg(windows)]
+    pub dorm_id: Option<String>,
     pub id: String,
 }
 
@@ -20,7 +30,7 @@ pub(super) struct TeachingSelection {
     pub default_virtual: bool,
 }
 
-// Teaching auth always uses HTTPS and does not persist per-network consent.
+// Windows adapter selection for both HTTPS and network-specific dorm consent.
 #[cfg(windows)]
 pub(super) async fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
     let permit = DISCOVERY.try_acquire().ok()?;
@@ -55,6 +65,7 @@ fn choose_link<T>(
     (!ambiguous).then_some(first)
 }
 
+#[cfg(not(windows))]
 pub(super) async fn identify(ip: Ipv4Addr, dorm: bool) -> Option<String> {
     let permit = DISCOVERY.try_acquire().ok()?;
     tokio::task::spawn_blocking(move || {
@@ -84,17 +95,14 @@ pub(super) async fn identify(ip: Ipv4Addr, dorm: bool) -> Option<String> {
     .flatten()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn next_hop(selected: &Interface, ip: Ipv4Addr, _target: Ipv4Addr) -> Option<(Ipv4Addr, MacAddr)> {
-    // Windows netdev uses the adapter's first address for SendARP and
-    // retains only the MAC from its last IPv4 gateway. Fail closed when
-    // that data cannot unambiguously describe the chosen source.
     let gateway = selected.gateway.as_ref()?;
     let addr = single_gateway(selected.ipv4.first()?.addr(), ip, &gateway.ipv4)?;
     Some((addr, gateway.mac_addr))
 }
 
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(any(not(any(target_os = "linux", windows)), test))]
 fn single_gateway(first: Ipv4Addr, source: Ipv4Addr, gateways: &[Ipv4Addr]) -> Option<Ipv4Addr> {
     match gateways {
         [gateway] if first == source => Some(*gateway),

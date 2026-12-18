@@ -280,6 +280,21 @@ export function History({
 }
 export function Diagnostics(props: GuidedProps) {
   const { s, t, busy, run } = props;
+  const d = s.diagnostics;
+  const flag = (value?: boolean) =>
+    value == null ? "—" : value ? t("是", "Yes") : t("否", "No");
+  const sessions: Record<string, string> = {
+    online: t("已认证", "Active"),
+    offline: t("已离线", "Offline"),
+    mismatch: t("地址或区域冲突", "Address or zone mismatch"),
+    skipped: t("未查询", "Skipped"),
+    unknown: t("未确认", "Unknown"),
+  };
+  const canTrust =
+    s.zone === "teaching" &&
+    s.network_id &&
+    ["online", "offline"].includes(d?.session ?? "");
+  const count = s.trusted_count ?? 0;
   return (
     <section className="card stack">
       <h2>
@@ -288,6 +303,25 @@ export function Diagnostics(props: GuidedProps) {
       </h2>
       <Guidance {...props} />
       {[
+        [t("学校认证会话", "Campus session"), sessions[d?.session ?? ""]],
+        [
+          t("默认路由外网可达", "Default route reachable"),
+          flag(d?.default_route),
+        ],
+        [t("已绑定物理网卡", "Physical adapter selected"), flag(d?.physical)],
+        [t("守护直连外网可达", "Direct Internet reachable"), flag(d?.internet)],
+        [t("虚拟网卡为默认路由", "Virtual default route"), flag(d?.tunnel)],
+        [t("Windows 手动代理", "Windows manual proxy"), flag(d?.proxy)],
+        [
+          t("DNS 解析来源", "DNS source"),
+          [
+            d?.adapter_dns ? t("网卡", "Adapter") : "",
+            d?.system_dns ? t("系统", "System") : "",
+            d?.fake ? t("已过滤 Fake-IP", "Fake-IP filtered") : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        ],
         [t("检测状态", "State"), t(...pair(states, s.state))],
         [t("检测详情", "Details"), translate(t, s.detail)],
         [t("上次检测", "Last check"), time(s.last_check, true)],
@@ -308,8 +342,8 @@ export function Diagnostics(props: GuidedProps) {
       ))}
       <p>
         {t(
-          "诊断仅检测连接，不会提交账号或密码。脱敏报告仅包含版本、状态、区域、检测时间和延迟。",
-          "Diagnostics do not submit credentials. The sanitized report includes only version, state, zone, check time and latency.",
+          "诊断不提交账号或密码。报告仅包含版本、状态、区域、时间、延迟和以上检测结果，不含账号、地址或网络标识。",
+          "Diagnostics do not submit credentials. Reports include status and diagnostics without account or network identifiers.",
         )}
       </p>
       <div className="flex gap-2">
@@ -323,6 +357,40 @@ export function Diagnostics(props: GuidedProps) {
         <button disabled={busy} onClick={() => run({ op: "export" })}>
           {t("导出脱敏报告", "Export report")}
         </button>
+      </div>
+      <h2>
+        {t("教学区可信网络", "Trusted teaching networks")} · {count}
+      </h2>
+      <p>
+        {count
+          ? t(
+              "仅允许在已记住的教学区网络登录。清空后恢复默认。",
+              "Sign-in is limited to remembered teaching networks. Clear to restore defaults.",
+            )
+          : t(
+              "默认自动核验校园网。记住首个网络后，教学区登录将限制在可信列表内。",
+              "Remember a verified network to limit teaching sign-in to your list.",
+            )}
+      </p>
+      <div className="flex gap-2">
+        <button
+          disabled={busy || !canTrust || s.trusted}
+          onClick={() =>
+            run({ op: "trust_teaching", network_id: s.network_id })
+          }
+        >
+          {s.trusted
+            ? t("已记住当前网络", "Network remembered")
+            : t("记住当前网络", "Remember network")}
+        </button>
+        {count > 0 && (
+          <button
+            disabled={busy}
+            onClick={() => run({ op: "clear_teaching_trust" })}
+          >
+            {t("清空并解除限制", "Clear and remove restriction")}
+          </button>
+        )}
       </div>
     </section>
   );

@@ -8,6 +8,22 @@ export type Config = {
   dorm_network: string | null;
 };
 export type Snapshot = {
+  diagnostics?: Partial<
+    Record<
+      | "tunnel"
+      | "physical"
+      | "proxy"
+      | "fake"
+      | "system_dns"
+      | "adapter_dns"
+      | "internet"
+      | "access"
+      | "default_route",
+      boolean
+    >
+  > & { session?: string };
+  trusted_count?: number;
+  trusted?: boolean;
   state: string;
   zone: string;
   configured: boolean;
@@ -113,6 +129,17 @@ const translations: Record<string, string> = {
     "教学区已认证，但外网检测失败",
   "Teaching status unavailable and redirect unrecognized":
     "无法查询教学区认证状态，且未识别到校园网登录页",
+  "Conflicting campus zones": "教学区和宿舍区信号冲突，已暂停本次认证",
+  "Fake-IP filtered and DNS unavailable":
+    "已过滤代理虚拟地址，未能解析真实地址",
+  "Portal or route recheck failed": "登录前复查未通过，请检查接入点和网卡",
+  "Challenge rejected or address mismatch":
+    "认证服务器未确认本机地址，已取消登录",
+  "Diagnostic only; no sign-in": "仅诊断，未提交账号",
+  "Teaching network not trusted": "当前网络不在教学区可信列表中",
+  "Dorm approval required": "需要先授权当前宿舍网络",
+  "Verify this teaching network first": "请先运行诊断，确认当前教学区网络",
+  "Trusted network list full": "可信网络已达 32 个",
   "Internet reachable": "可访问互联网",
   "Campus login required": "需要登录校园网",
   "Tunnel is the default route and no unique physical adapter was found":

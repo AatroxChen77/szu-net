@@ -28,6 +28,33 @@ fn read_ipv4(address: &SOCKET_ADDRESS) -> Option<Ipv4Addr> {
     ))
 }
 
+// Read the neighbor on this adapter only. A missing or incomplete entry
+// cannot establish consent for unencrypted dorm authentication.
+fn gateway_mac(index: u32, gateway: Ipv4Addr) -> Option<netdev::MacAddr> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetIpNetEntry2, MIB_IPNET_ROW2};
+    use windows_sys::Win32::Networking::WinSock::{NlnsIncomplete, NlnsUnreachable};
+    // SAFETY: Both native structures are plain data. GetIpNetEntry2 uses
+    // the initialized index, IPv4 address and family and retains no pointers.
+    unsafe {
+        let mut row: MIB_IPNET_ROW2 = std::mem::zeroed();
+        row.InterfaceIndex = index;
+        let mut addr: SOCKADDR_IN = std::mem::zeroed();
+        addr.sin_family = AF_INET;
+        addr.sin_addr.S_un.S_addr = u32::from_ne_bytes(gateway.octets());
+        row.Address.Ipv4 = addr;
+        if GetIpNetEntry2(&mut row) != 0
+            || row.PhysicalAddressLength != 6
+            || row.State == NlnsIncomplete
+            || row.State == NlnsUnreachable
+        {
+            return None;
+        }
+        Some(netdev::MacAddr::from_octets(
+            row.PhysicalAddress[..6].try_into().ok()?,
+        ))
+    }
+}
+
 pub(super) fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
     // GetAdaptersAddresses returns an aligned buffer with linked lists of IPv4
     // addresses and gateways. Unlike router discovery it does not send ARP.
@@ -112,12 +139,34 @@ pub(super) fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
                 };
                 if subnet.contains(&gateway) {
                     let luid = unsafe { adapter.Luid.Value };
-                    let identity = format!("teaching|{luid}|{subnet}|{gateway}");
+                    let identity = format!("teaching|{luid}|{}|{gateway}", subnet.trunc());
+                    let mut dns = None;
+                    let mut ptr = adapter.FirstDnsServerAddress;
+                    while let Some(server) = unsafe { ptr.as_ref() } {
+                        if let Some(addr) = read_ipv4(&server.Address).filter(|v| crate::usable(*v))
+                        {
+                            dns = Some(addr);
+                            break;
+                        }
+                        ptr = server.Next;
+                    }
+                    let dorm_id = gateway_mac(index, gateway).and_then(|mac| {
+                        if adapter.AdapterName.is_null() {
+                            return None;
+                        }
+                        // SAFETY: a NUL-terminated string owned by the live adapter list.
+                        let name = unsafe { std::ffi::CStr::from_ptr(adapter.AdapterName.cast()) }
+                            .to_str()
+                            .ok()?;
+                        crate::fingerprint(name, subnet, gateway, mac)
+                    });
                     candidates.push((
                         ip,
                         TeachingLink {
                             ip,
                             index,
+                            dns,
+                            dorm_id,
                             id: format!("{:x}", Sha256::digest(identity)),
                         },
                     ));

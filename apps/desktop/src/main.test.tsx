@@ -35,6 +35,7 @@ const status = {
   next_check: 50,
   online_since: 1,
   latency_ms: 12,
+  diagnostics: { fake: true, tunnel: true, session: "online", physical: true },
   username: "test",
   has_secret: true,
   network_id: "network",
@@ -106,6 +107,7 @@ it("switches language and requests a diagnostic only", async () => {
     target: { value: "en" },
   });
   fireEvent.click(screen.getByText("Diagnostics"));
+  expect(screen.getByText("Fake-IP filtered")).toBeTruthy();
   fireEvent.click(screen.getByText("Run diagnostics"));
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("request", {

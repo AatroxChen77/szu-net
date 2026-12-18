@@ -45,6 +45,8 @@ struct Guardian {
     next: Option<(u64, Mode)>,
     last: Option<u64>,
     latency: Option<u64>,
+    diagnostics: Value,
+    trusted: Vec<String>,
     network: Option<String>,
     detected: Option<String>,
     online_since: Option<u64>,
@@ -52,10 +54,33 @@ struct Guardian {
     outage: Option<u64>,
     suspicious: bool,
 }
+// Separate file keeps config.toml readable by earlier versions during rollback.
+fn load_trust(dir: &Path) -> Vec<String> {
+    match std::fs::read_to_string(dir.join("teaching-trust.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Ok(data) => serde_json::from_str::<Vec<String>>(&data)
+            .ok()
+            .filter(|ids| {
+                ids.len() <= 32
+                    && ids
+                        .iter()
+                        .all(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+            .unwrap_or_else(|| vec![String::new()]),
+        Err(_) => vec![String::new()],
+    }
+}
 impl Guardian {
     fn new(dir: PathBuf, cfg: Settings, password: Option<String>, db: History) -> Self {
         let active = cfg.auto_guard && !cfg.stopped;
+        let trusted = if dir.as_os_str().is_empty() {
+            Vec::new()
+        } else {
+            load_trust(&dir)
+        };
         Self {
+            diagnostics: Value::Null,
+            trusted,
             dir,
             cfg,
             password,
@@ -110,6 +135,7 @@ impl Guardian {
     async fn invalidate_network(&mut self, ts: u64) {
         self.cancel().await;
         self.network = None;
+        self.diagnostics = Value::Null;
         self.detected = None;
         self.latency = None;
         self.last = None;
@@ -135,7 +161,7 @@ impl Guardian {
             "zone":self.detected.as_ref().unwrap_or(&self.cfg.zone),"config":self.cfg.public(),
             "username":self.cfg.username,"has_secret":self.password.is_some(),
             "configured":!self.cfg.username.is_empty() && self.password.is_some(),
-            "network_id":self.network,"detail":self.detail,"last_check":self.last,
+            "diagnostics":self.diagnostics,"trusted_count":self.trusted.len(),"trusted":self.network.as_ref().is_some_and(|n|self.trusted.contains(n)),"network_id":self.network,"detail":self.detail,"last_check":self.last,
             "auth_retry_at":self.policy.retry_at(now()),"next_check":self.next.map(|v|v.0),"online_since":self.online_since,"latency_ms":self.latency})
     }
     fn set(&mut self, state: State, detail: &'static str) {
@@ -193,7 +219,11 @@ impl Guardian {
         let cfg = self.cfg.clone();
         self.jobs.spawn(async move {
             Event::Probe(
-                szu_network::probe(&cfg.zone, Duration::from_secs(cfg.timeout)).await,
+                if mode == Mode::Diagnostic {
+                    szu_network::diagnose(&cfg.zone, Duration::from_secs(cfg.timeout)).await
+                } else {
+                    szu_network::probe(&cfg.zone, Duration::from_secs(cfg.timeout)).await
+                },
                 mode,
             )
         });
@@ -259,9 +289,23 @@ impl Guardian {
                     Outcome::Accepted => self.policy.accepted(ts),
                     Outcome::Invalid => self.policy.invalid(self.cfg.interval),
                     Outcome::Transient => self.policy.failure(ts),
-                    Outcome::Blocked => Decision::Wait(State::AuthRequired, self.cfg.interval),
+                    Outcome::Blocked | Outcome::AddressMismatch => {
+                        Decision::Wait(State::Degraded, self.cfg.interval.min(60))
+                    }
                 };
-                self.schedule(decision, mode);
+                match outcome {
+                    Outcome::Blocked => self.schedule_probe(
+                        decision,
+                        mode,
+                        Some((State::Degraded, "Portal or route recheck failed")),
+                    ),
+                    Outcome::AddressMismatch => self.schedule_probe(
+                        decision,
+                        mode,
+                        Some((State::Degraded, "Challenge rejected or address mismatch")),
+                    ),
+                    _ => self.schedule(decision, mode),
+                }
             }
             Event::Probe(p, mode) => {
                 self.last = Some(ts);
@@ -269,6 +313,7 @@ impl Guardian {
                 {
                     self.reset_coverage();
                 }
+                self.diagnostics = p.diagnostics;
                 self.network = p.network_id;
                 self.latency = p.latency_ms;
                 self.detected = p.zone;
@@ -314,7 +359,27 @@ impl Guardian {
                     State::DnsFailure | State::Degraded | State::NoNetwork | State::OutsideCampus
                 );
                 let zone = self.detected.as_deref().unwrap_or_default();
-                let allowed = mode != Mode::Diagnostic
+                let untrusted = zone == "teaching"
+                    && !self.trusted.is_empty()
+                    && !self
+                        .network
+                        .as_ref()
+                        .is_some_and(|n| self.trusted.contains(n));
+                let reason = if state != State::AuthRequired {
+                    p.detail
+                } else if mode == Mode::Diagnostic {
+                    Some("Diagnostic only; no sign-in")
+                } else if untrusted {
+                    Some("Teaching network not trusted")
+                } else if self.password.is_none() {
+                    Some("Set up your account first")
+                } else if zone == "dorm" && self.cfg.dorm_network != self.network {
+                    Some("Dorm approval required")
+                } else {
+                    p.detail
+                };
+                let allowed = !untrusted
+                    && mode != Mode::Diagnostic
                     && self.password.is_some()
                     && self.network.is_some()
                     && (zone == "teaching"
@@ -350,7 +415,7 @@ impl Guardian {
                             )
                         });
                     }
-                    wait => self.schedule_probe(wait, mode, p.detail.map(|detail| (state, detail))),
+                    wait => self.schedule_probe(wait, mode, reason.map(|detail| (state, detail))),
                 }
             }
         }
@@ -359,6 +424,47 @@ impl Guardian {
         let op = r["op"].as_str().ok_or("Missing operation")?;
         match op {
             "status" => {}
+            "trust_teaching" | "clear_teaching_trust" => {
+                if !self.jobs.is_empty() {
+                    return Err("Check in progress".into());
+                }
+                let mut next = Vec::new();
+                if op == "trust_teaching" {
+                    let id = self
+                        .network
+                        .as_ref()
+                        .filter(|id| {
+                            r["network_id"].as_str() == Some(id.as_str())
+                                && self.detected.as_deref() == Some("teaching")
+                                && matches!(
+                                    self.diagnostics["session"].as_str(),
+                                    Some("online" | "offline")
+                                )
+                                && self.last.is_some_and(|t| now().saturating_sub(t) <= 300)
+                        })
+                        .ok_or("Verify this teaching network first")?;
+                    next = self
+                        .trusted
+                        .iter()
+                        .filter(|s| !s.is_empty())
+                        .cloned()
+                        .collect();
+                    if !next.contains(id) {
+                        next.push(id.clone())
+                    }
+                    if next.len() > 32 {
+                        return Err("Trusted network list full".into());
+                    }
+                }
+                let tmp = self.dir.join("teaching-trust.tmp");
+                std::fs::write(&tmp, json!(next).to_string())
+                    .and_then(|_| std::fs::rename(tmp, self.dir.join("teaching-trust.json")))
+                    .map_err(|_| "Cannot save preferences")?;
+                self.trusted = next;
+                if self.active {
+                    self.next = Some((now(), Mode::Guard));
+                }
+            }
             "shutdown" => {
                 self.cancel().await;
                 return Ok(json!(true));

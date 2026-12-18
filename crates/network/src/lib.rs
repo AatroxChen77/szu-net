@@ -1,5 +1,7 @@
 //! Connectivity checks never follow portal redirects or consult proxy settings.
 mod identity;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(windows)]
 mod windows_dns;
 use futures_util::StreamExt;
@@ -23,6 +25,8 @@ pub enum Kind {
 
 #[derive(Clone, Debug)]
 pub struct Probe {
+    pub diagnostics: Value,
+    pub access: Option<AccessPoint>,
     pub kind: Kind,
     pub zone: Option<String>,
     pub network_id: Option<String>,
@@ -32,15 +36,47 @@ pub struct Probe {
 
 const TEACHING_HOST: &str = "net.szu.edu.cn";
 
-#[derive(Clone, Copy)]
+fn fake(ip: Ipv4Addr) -> bool {
+    matches!(ip.octets(), [198, 18 | 19, _, _])
+}
+fn usable(ip: Ipv4Addr) -> bool {
+    !fake(ip)
+        && !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_broadcast()
+        && !ip.is_multicast()
+        && !ip.is_link_local()
+}
 struct Route {
+    flags: AtomicU8,
+    #[cfg(windows)]
+    dns: Option<Ipv4Addr>,
     ip: Ipv4Addr,
     interface: Option<u32>,
 }
 
 impl Route {
+    fn filter(&self, addresses: Vec<SocketAddr>, bit: u8) -> Option<Vec<SocketAddr>> {
+        let addresses: Vec<_> = addresses
+            .into_iter()
+            .filter(|a| match a.ip() {
+                IpAddr::V4(ip) => {
+                    if fake(ip) {
+                        self.flags.fetch_or(4, Ordering::Relaxed);
+                    }
+                    usable(ip)
+                }
+                _ => false,
+            })
+            .collect();
+        if addresses.is_empty() {
+            return None;
+        }
+        self.flags.fetch_or(bit, Ordering::Relaxed);
+        Some(addresses)
+    }
     async fn resolve(
-        self,
+        &self,
         host: &str,
         port: u16,
         budget: Duration,
@@ -49,11 +85,13 @@ impl Route {
         if let Some(index) = self.interface {
             if let Ok(Some(addresses)) = timeout(
                 (budget / 2).min(Duration::from_millis(300)),
-                windows_dns::lookup(host.to_owned(), port, index),
+                windows_dns::lookup(host.to_owned(), port, index, self.dns),
             )
             .await
             {
-                return Some((addresses, false));
+                if let Some(clean) = self.filter(addresses, 1) {
+                    return Some((clean, false));
+                }
             }
         }
         let addresses: Vec<_> = timeout(budget, tokio::net::lookup_host((host, port)))
@@ -62,7 +100,7 @@ impl Route {
             .ok()?
             .filter(SocketAddr::is_ipv4)
             .collect();
-        (!addresses.is_empty()).then_some((addresses, self.interface.is_some()))
+        Some((self.filter(addresses, 2)?, self.interface.is_some()))
     }
 }
 
@@ -141,7 +179,7 @@ pub async fn bounded(mut response: reqwest::Response, max: usize) -> Option<Vec<
 }
 
 async fn check(
-    route: Route,
+    route: &Route,
     url: &str,
     expected: Option<&[u8]>,
     limit: Duration,
@@ -226,84 +264,181 @@ enum Session {
 fn parse_session(body: &[u8], ip: Ipv4Addr) -> Session {
     let Some(data) = std::str::from_utf8(body)
         .ok()
-        .and_then(|s| s.trim().trim_end_matches(';').strip_prefix("check("))
-        .and_then(|s| s.strip_suffix(')'))
+        .and_then(|s| {
+            let s = s.trim().trim_end_matches(';');
+            if s.starts_with('{') {
+                Some(s)
+            } else {
+                s.strip_prefix("check(")?.strip_suffix(')')
+            }
+        })
         .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
     else {
         return Session::Unknown;
     };
-    match data["error"].as_str() {
+    let error = data["error"].as_str();
+    let res = data["res"].as_str();
+    if error.is_some() && res.is_some() && error != res {
+        return Session::Unknown;
+    }
+    match error.or(res) {
         Some("ok") if data["online_ip"].as_str().and_then(|s| s.parse().ok()) == Some(ip) => {
             Session::Online
         }
         Some("ok") => Session::Mismatch,
-        Some("not_online_error") if data["online_ip"].is_null() || data["online_ip"] == "" => {
+        Some("not_online_error" | "ip_not_online_error" | "not_online")
+            if data["online_ip"].is_null() || data["online_ip"] == "" =>
+        {
             Session::Offline
         }
         _ => Session::Unknown,
     }
 }
 
-// Only the local CONFIG fields on the fixed HTTPS page are evidence.
-// Never follow a probe redirect or use its query parameters for authentication.
-fn matches_page(page: &str, ip: Ipv4Addr) -> bool {
-    let Some((config, _)) = page
-        .split_once("var CONFIG = {")
-        .and_then(|(_, rest)| rest.split_once("};"))
-    else {
-        return false;
-    };
-    let field = |key: &str| {
-        config
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.trim() == key)
-            .and_then(|(_, value)| {
-                value
-                    .trim()
-                    .trim_end_matches(',')
-                    .trim()
-                    .strip_prefix('"')?
-                    .strip_suffix('"')
-            })
-    };
-    field("acid") == Some("12") && field("ip").and_then(|s| s.parse().ok()) == Some(ip)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessPoint {
+    pub id: String,
+    pub controller: Option<Ipv4Addr>,
 }
 
-async fn query_session(route: Route, limit: Duration) -> Option<Session> {
-    let (addresses, _) = route.resolve(TEACHING_HOST, 443, limit).await?;
-    let client = builder(route.ip, limit)
-        .resolve_to_addrs(TEACHING_HOST, &addresses)
-        .build()
-        .ok()?;
-    let response = client
-        .get("https://net.szu.edu.cn/cgi-bin/rad_user_info?callback=check")
+fn valid_id(id: &str) -> bool {
+    id.len() <= 10
+        && id.bytes().all(|v| v.is_ascii_digit())
+        && id.parse::<u32>().is_ok_and(|v| v > 0)
+}
+
+fn parameters(raw: &str) -> Option<AccessPoint> {
+    let base = Url::parse("https://net.szu.edu.cn/").ok()?;
+    let url = base.join(&raw.replace("&amp;", "&")).ok()?;
+    if url.origin() != base.origin()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/srun_portal_pc"
+    {
+        return None;
+    }
+    let mut id = None;
+    let mut controller = None;
+    for (key, v) in url.query_pairs() {
+        match key.as_ref() {
+            "ac_id" if id.is_none() && valid_id(&v) => id = Some(v.into_owned()),
+            "ac-ip" | "ac_ip" if controller.is_none() => {
+                controller = Some(v.parse::<Ipv4Addr>().ok().filter(|a| usable(*a))?)
+            }
+            "ac_id" | "ac-ip" | "ac_ip" => return None,
+            _ => {}
+        }
+    }
+    Some(AccessPoint {
+        id: id?,
+        controller,
+    })
+}
+
+fn config(page: &str, ip: Ipv4Addr) -> Option<AccessPoint> {
+    let (_, rest) = page.split_once("CONFIG")?;
+    let rest = rest
+        .trim_start()
+        .strip_prefix('=')?
+        .trim_start()
+        .strip_prefix('{')?;
+    let (section, _) = rest.split_once('}')?;
+    let field = |key: &str| {
+        let mut items = section
+            .split(',')
+            .filter_map(|kv| kv.split_once(':'))
+            .filter(|(k, _)| k.trim().trim_matches(['\'', '"']) == key);
+        let value = items.next()?.1.trim().trim_matches(['\'', '"']);
+        items.next().is_none().then_some(value)
+    };
+    let id = field("acid")?;
+    if !valid_id(id) || field("ip")?.parse::<Ipv4Addr>().ok()? != ip {
+        return None;
+    }
+    Some(AccessPoint {
+        id: id.into(),
+        controller: None,
+    })
+}
+
+async fn discover(client: &Client, base: &str, ip: Ipv4Addr) -> Option<AccessPoint> {
+    let index = client
+        .get(format!("{base}/index_1.html"))
         .header("Cache-Control", "no-cache")
         .send()
         .await
         .ok()?;
-    let status = parse_session(&bounded(response, 32768).await?, route.ip);
-    if status != Session::Offline {
-        return Some(status);
-    }
-    Some(if verify_page(&client, route.ip).await? {
-        Session::Offline
+    let entry = if index.status().is_redirection() {
+        parameters(index.headers().get("location")?.to_str().ok()?)?
     } else {
-        Session::Mismatch
-    })
-}
-
-async fn verify_page(client: &Client, ip: Ipv4Addr) -> Option<bool> {
-    let page = client
-        .get("https://net.szu.edu.cn/srun_portal_pc?ac_id=12")
+        let bytes = bounded(index, 65536).await?;
+        let page = std::str::from_utf8(&bytes).ok()?;
+        if let Some(ac) = config(page, ip) {
+            return Some(ac);
+        }
+        let start = page.to_ascii_lowercase().find("url=")? + 4;
+        parameters(
+            page[start..]
+                .trim_start()
+                .split(['"', '\'', '<', '>', '\n'])
+                .next()?
+                .trim(),
+        )?
+    };
+    // Reconstruct the request from typed fields. Never follow an arbitrary URL.
+    let mut request = client
+        .get(format!("{base}/srun_portal_pc"))
+        .query(&[("ac_id", &entry.id)]);
+    if let Some(addr) = entry.controller {
+        request = request.query(&[("ac-ip", addr)])
+    }
+    let page = request
         .header("Cache-Control", "no-cache")
         .send()
         .await
         .ok()?;
     let bytes = bounded(page, 65536).await?;
-    Some(matches_page(std::str::from_utf8(&bytes).ok()?, ip))
+    let confirmed = config(std::str::from_utf8(&bytes).ok()?, ip)?;
+    (entry.id == confirmed.id).then_some(entry)
 }
 
+async fn query_session(
+    route: &Route,
+    limit: Duration,
+    access: &mut Option<AccessPoint>,
+) -> Option<Session> {
+    let (addresses, _) = route.resolve(TEACHING_HOST, 443, limit).await?;
+    let client = builder(route.ip, limit)
+        .resolve_to_addrs(TEACHING_HOST, &addresses)
+        .build()
+        .ok()?;
+    read_status(&client, BASE, route.ip, access).await
+}
+
+const BASE: &str = "https://net.szu.edu.cn";
+async fn read_status(
+    client: &Client,
+    base: &str,
+    ip: Ipv4Addr,
+    access: &mut Option<AccessPoint>,
+) -> Option<Session> {
+    let response = client
+        .get(format!("{base}/cgi-bin/rad_user_info?callback=check"))
+        .header("Cache-Control", "no-cache")
+        .send()
+        .await
+        .ok()?;
+    let status = parse_session(&bounded(response, 32768).await?, ip);
+    if status != Session::Offline {
+        return Some(status);
+    }
+    *access = discover(client, base, ip).await;
+    Some(if access.is_some() {
+        Session::Offline
+    } else {
+        Session::Mismatch
+    })
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct External(Kind, Option<&'static str>, bool);
 type Verdict = (Kind, Option<&'static str>);
@@ -320,6 +455,8 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     let start = Instant::now();
     let mut p = Probe {
         kind: Kind::NoNetwork,
+        diagnostics: Value::Null,
+        access: None,
         zone: None,
         network_id: None,
         latency_ms: None,
@@ -329,20 +466,16 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
         return (p, None);
     };
 
-    // The OS default can be a tunnel. In explicit teaching mode, bind the
+    // The OS default can be a tunnel. Bind the
     // probes to the actual Ethernet or Wi-Fi source when it is unambiguous.
     let (teaching_link, default_virtual): (Option<identity::TeachingLink>, bool) = {
         #[cfg(windows)]
         {
-            if zone == "teaching" {
-                identity::teaching_link(default_ip)
-                    .await
-                    .map_or((None, false), |selection| {
-                        (selection.link, selection.default_virtual)
-                    })
-            } else {
-                (None, false)
-            }
+            identity::teaching_link(default_ip)
+                .await
+                .map_or((None, false), |selection| {
+                    (selection.link, selection.default_virtual)
+                })
         }
         #[cfg(not(windows))]
         {
@@ -351,10 +484,14 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     };
     if default_virtual && teaching_link.is_none() {
         p.kind = Kind::Degraded;
+        p.diagnostics = json!({"tunnel":true,"physical":false});
         p.detail = Some("Tunnel is the default route and no unique physical adapter was found");
         return (p, None);
     }
     let route = Route {
+        flags: AtomicU8::new(0),
+        #[cfg(windows)]
+        dns: teaching_link.as_ref().and_then(|l| l.dns),
         ip: teaching_link.as_ref().map_or(default_ip, |link| link.ip),
         interface: teaching_link.as_ref().map(|link| link.index),
     };
@@ -362,10 +499,10 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     let mut primary_system_dns = false;
     let mut secondary_system_dns = false;
     let session_check = async {
-        if zone != "teaching" || teaching_link.is_none() {
+        if zone == "dorm" || teaching_link.is_none() {
             return Session::Skipped;
         }
-        timeout(limit, query_session(route, limit))
+        timeout(limit, query_session(&route, limit, &mut p.access))
             .await
             .ok()
             .flatten()
@@ -373,9 +510,9 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     };
     const PRIMARY: &str = "http://connect.rom.miui.com/generate_204";
     let external_check = async {
-        let primary = check(route, PRIMARY, None, limit / 2, &mut primary_system_dns).await;
+        let primary = check(&route, PRIMARY, None, limit / 2, &mut primary_system_dns).await;
         let secondary = check(
-            route,
+            &route,
             "http://www.msftconnecttest.com/connecttest.txt",
             Some(b"Microsoft Connect Test"),
             limit / 2,
@@ -384,7 +521,11 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
         assess(zone, primary, secondary).await
     };
     let (external, session) = tokio::join!(external_check, session_check);
-    let (mut kind, found) = combine(external, session);
+    let (mut kind, found) = if external.1 == Some("dorm") && session == Session::Offline {
+        (Kind::Degraded, None)
+    } else {
+        combine(external, session)
+    };
     // A confirmed session rules out login. Use only the remaining probe time
     // to distinguish transient external failures from a genuine outage.
     let remaining = (limit + limit / 8).saturating_sub(start.elapsed());
@@ -396,7 +537,7 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
         if matches!(
             timeout(
                 budget,
-                check(route, PRIMARY, None, budget, &mut primary_system_dns)
+                check(&route, PRIMARY, None, budget, &mut primary_system_dns)
             )
             .await,
             Ok(Signal::Pass)
@@ -427,6 +568,28 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
             "Internet reachable through the physical adapter"
         });
     }
+    let flags = route.flags.load(Ordering::Relaxed);
+    let proxy: Option<bool> = {
+        #[cfg(windows)]
+        {
+            windows_dns::proxy_enabled()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    };
+    p.diagnostics = json!({"physical":route.interface.is_some(),"tunnel":default_virtual,"proxy":proxy,"fake":flags&4!=0,"adapter_dns":flags&1!=0,"system_dns":flags&2!=0,"internet":kind==Kind::Online||external.0==Kind::Online||external.2,"session":match session{Session::Skipped=>"skipped",Session::Online=>"online",Session::Offline=>"offline",Session::Unknown=>"unknown",Session::Mismatch=>"mismatch"},"access":p.access.is_some()});
+    if session == Session::Online {
+        p.zone = Some("teaching".into());
+        p.network_id = teaching_link.as_ref().map(|l| l.id.clone());
+    }
+    if session == Session::Offline && external.1 == Some("dorm") {
+        p.detail = Some("Conflicting campus zones");
+    }
+    if kind == Kind::DnsFailure && flags & 4 != 0 {
+        p.detail = Some("Fake-IP filtered and DNS unavailable");
+    }
     p.kind = kind;
     p.latency_ms = Some(start.elapsed().as_millis() as u64);
     if let Some(found) = found {
@@ -438,6 +601,9 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
                 .and_then(|selection| selection.link)
                 .filter(|link| link.ip == ip)
                 .map(|link| link.id),
+            #[cfg(windows)]
+            link => link.and_then(|l| l.dorm_id),
+            #[cfg(not(windows))]
             _ => identity::identify(ip, found == "dorm").await,
         };
         if p.network_id.is_none()
@@ -452,12 +618,47 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     (p, Some(route))
 }
 
+/// Compare the OS default route against the source-bound probe only on demand.
+pub async fn diagnose(zone: &str, limit: Duration) -> Probe {
+    let normal = async {
+        let route = Route {
+            ip: source(Ipv4Addr::new(1, 1, 1, 1))?,
+            interface: None,
+            flags: AtomicU8::new(0),
+            #[cfg(windows)]
+            dns: None,
+        };
+        let result = check(
+            &route,
+            "http://connect.rom.miui.com/generate_204",
+            None,
+            limit,
+            &mut false,
+        )
+        .await;
+        Some((
+            result == Signal::Pass,
+            route.flags.load(Ordering::Relaxed) & 4 != 0,
+        ))
+    };
+    let (mut p, result) = tokio::join!(probe(zone, limit), timeout(limit, normal));
+    if let Ok(Some((ok, fake))) = result {
+        p.diagnostics["default_route"] = json!(ok);
+        if fake {
+            p.diagnostics["fake"] = json!(true);
+        }
+    }
+    p
+}
+
 pub async fn probe(zone: &str, limit: Duration) -> Probe {
     timeout(limit, inspect(zone, limit.mul_f32(0.8)))
         .await
         .map(|v| v.0)
         .unwrap_or(Probe {
             kind: Kind::Degraded,
+            diagnostics: Value::Null,
+            access: None,
             zone: None,
             network_id: None,
             latency_ms: None,
@@ -471,7 +672,7 @@ pub async fn confirmed_client(
     id: &str,
     limit: Duration,
     request_timeout: Duration,
-) -> Option<(Ipv4Addr, Client)> {
+) -> Option<(Ipv4Addr, Client, Option<AccessPoint>)> {
     let (p, route) = timeout(limit, inspect(zone, limit.mul_f32(0.8)))
         .await
         .ok()?;
@@ -489,7 +690,25 @@ pub async fn confirmed_client(
             .ok()??;
         client = client.resolve_to_addrs(TEACHING_HOST, &addresses);
     }
-    Some((route.ip, client.build().ok()?))
+    let client = client.build().ok()?;
+    let access = if zone == "teaching" {
+        let point = match p.access {
+            Some(ac) => ac,
+            None => discover(&client, BASE, route.ip).await?,
+        };
+        #[cfg(windows)]
+        {
+            let default = source(Ipv4Addr::new(1, 1, 1, 1))?;
+            let current = identity::teaching_link(default).await?.link?;
+            if current.ip != route.ip || current.id != id {
+                return None;
+            }
+        }
+        Some(point)
+    } else {
+        None
+    };
+    Some((route.ip, client, access))
 }
 
 pub async fn watch(tx: Sender<()>) {
@@ -583,14 +802,16 @@ mod session_tests {
     #[cfg(windows)]
     #[ignore = "read-only test on an authenticated SZU teaching network"]
     async fn live_teaching_session() {
-        for _ in 0..4 {
+        for zone in ["teaching", "auto", "teaching", "auto"] {
             let (p, route) = timeout(
                 Duration::from_secs(3),
-                inspect("teaching", Duration::from_millis(2400)),
+                inspect(zone, Duration::from_millis(2400)),
             )
             .await
             .unwrap();
             assert_eq!(p.detail, Some("Teaching session and Internet verified"));
+            assert_eq!(p.diagnostics["physical"], true);
+            assert_eq!(p.diagnostics["session"], "online");
             let route = route.unwrap();
             let limit = Duration::from_secs(3);
             let (addresses, _) = route.resolve(TEACHING_HOST, 443, limit).await.unwrap();
@@ -598,7 +819,7 @@ mod session_tests {
                 .resolve_to_addrs(TEACHING_HOST, &addresses)
                 .build()
                 .unwrap();
-            assert_eq!(verify_page(&client, route.ip).await, Some(true));
+            assert!(discover(&client, BASE, route.ip).await.is_some());
         }
     }
 
@@ -636,12 +857,26 @@ mod session_tests {
     }
 
     #[test]
+    fn alternate_offline_codes_and_conflicts() {
+        let ip = Ipv4Addr::LOCALHOST;
+        for body in [
+            r#"check({"res":"ip_not_online_error"})"#,
+            r#"{"error":"not_online"}"#,
+        ] {
+            assert_eq!(parse_session(body.as_bytes(), ip), Session::Offline);
+        }
+        assert_eq!(
+            parse_session(br#"check({"error":"not_online_error","res":"ok"})"#, ip),
+            Session::Unknown
+        );
+    }
+    #[test]
     fn portal_requires_explicit_status_and_matching_address() {
         let ip = Ipv4Addr::new(10, 0, 0, 2);
         let page = "var CONFIG = {\n acid : \"12\",\n ip : \"10.0.0.2\",\n};";
-        assert!(matches_page(page, ip));
-        assert!(!matches_page(page, Ipv4Addr::LOCALHOST));
-        assert!(!matches_page(&page.replace("12", "1"), ip));
+        assert_eq!(config(page, ip).unwrap().id, "12");
+        assert!(config(page, Ipv4Addr::LOCALHOST).is_none());
+        assert_eq!(config(&page.replace("12", "31"), ip).unwrap().id, "31");
         assert_eq!(
             parse_session(br#"check({"error":"ok","online_ip":"10.0.0.2"});"#, ip),
             Session::Online
@@ -662,5 +897,111 @@ mod session_tests {
         ] {
             assert_eq!(parse_session(body.as_bytes(), ip), Session::Unknown);
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/mock_portal.rs"]
+mod mock;
+#[cfg(test)]
+mod regression {
+    use super::*;
+    #[tokio::test]
+    async fn expired_session_dynamic_zone_then_online() {
+        let (base, task) = mock::server(vec![
+            (
+                "/cgi-bin/rad_user_info",
+                r#"check({"error":"not_online_error"})"#,
+            ),
+            (
+                "/index_1.html",
+                r#"<meta content="0;URL=/srun_portal_pc?ac_id=37&amp;ac-ip=10.0.0.3">"#,
+            ),
+            (
+                "/srun_portal_pc?ac_id=37&ac-ip=10.0.0.3",
+                "var CONFIG={acid:'37',ip:'10.0.0.2'};",
+            ),
+            (
+                "/cgi-bin/rad_user_info",
+                r#"{"error":"ok","online_ip":"10.0.0.2"}"#,
+            ),
+        ]);
+        let client = builder(Ipv4Addr::LOCALHOST, Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let ip = Ipv4Addr::new(10, 0, 0, 2);
+        let mut access = None;
+        assert_eq!(
+            read_status(&client, &base, ip, &mut access).await,
+            Some(Session::Offline)
+        );
+        assert_eq!(access.unwrap().id, "37");
+        assert_eq!(
+            read_status(&client, &base, ip, &mut None).await,
+            Some(Session::Online)
+        );
+        task.join().unwrap();
+    }
+    #[tokio::test]
+    async fn mismatched_controller_page_blocks_login() {
+        let (base, task) = mock::server(vec![
+            ("/cgi-bin/rad_user_info", r#"{"res":"not_online"}"#),
+            (
+                "/index_1.html",
+                r#"<meta content="0;url=/srun_portal_pc?ac_id=37">"#,
+            ),
+            ("ac_id=37", "var CONFIG={acid:'38',ip:'10.0.0.2'};"),
+        ]);
+        let c = builder(Ipv4Addr::LOCALHOST, Duration::from_secs(2))
+            .build()
+            .unwrap();
+        assert_eq!(
+            read_status(&c, &base, Ipv4Addr::new(10, 0, 0, 2), &mut None).await,
+            Some(Session::Mismatch)
+        );
+        task.join().unwrap();
+    }
+    #[test]
+    fn reject_unsafe_portal_and_dns_answers() {
+        for url in [
+            "//example.org/srun_portal_pc?ac_id=1",
+            "/srun_portal_pc?ac_id=1&ac_id=2",
+            "/srun_portal_pc?ac_id=0",
+            "/srun_portal_pc?ac_id=x",
+            "/srun_portal_pc?ac_id=1&ac_ip=198.18.0.2",
+        ] {
+            assert!(parameters(url).is_none());
+        }
+        let r = Route {
+            ip: Ipv4Addr::LOCALHOST,
+            interface: None,
+            flags: AtomicU8::new(0),
+            #[cfg(windows)]
+            dns: None,
+        };
+        for bit in [1, 2] {
+            assert!(r
+                .filter(
+                    vec![
+                        "198.18.0.1:443".parse().unwrap(),
+                        "198.19.255.255:80".parse().unwrap()
+                    ],
+                    bit
+                )
+                .is_none());
+            assert_eq!(
+                r.filter(
+                    vec![
+                        "198.19.0.1:443".parse().unwrap(),
+                        "10.0.0.1:443".parse().unwrap()
+                    ],
+                    bit
+                )
+                .unwrap()
+                .len(),
+                1
+            );
+        }
+        assert_eq!(r.flags.load(Ordering::Relaxed), 7);
     }
 }

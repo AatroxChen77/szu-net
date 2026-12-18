@@ -66,9 +66,10 @@ pub(super) fn payload(
     password: &str,
     ip: &str,
     token: &str,
+    acid: &str,
 ) -> (String, String, String) {
     let raw = format!(
-        r#"{{"username":{},"password":{},"ip":"{ip}","acid":"12","enc_ver":"srun_bx1"}}"#,
+        r#"{{"username":{},"password":{},"ip":"{ip}","acid":"{acid}","enc_ver":"srun_bx1"}}"#,
         quoted(username),
         quoted(password)
     );
@@ -78,7 +79,7 @@ pub(super) fn payload(
     mac.update(password.as_bytes());
     let hash = format!("{:x}", mac.finalize().into_bytes());
     let mut checksum = Sha1::new();
-    for field in [username, &hash, "12", ip, "200", "1", &info] {
+    for field in [username, &hash, acid, ip, "200", "1", &info] {
         checksum.update(token);
         checksum.update(field);
     }
@@ -92,8 +93,19 @@ fn fixture() {
         "p&\"中",
         "10.2.3.4",
         &"0123456789abcdef".repeat(4),
+        "12",
     );
     assert_eq!(info,"{SRBX1}vGGDexjBCruPKCLd4gUVFPJbXezC+qXijI/sxP2ZU6ku9sQWHb+tEvkEHoheIqUBpOApY95cH20i83CynW9a8wQ2fpxLjOUljYAB+kHiiZ9Yzay6N7CdevhkhGUJM2bbWElD9L==");
     assert_eq!(hash, "23c18898b5bcc9481ce4601d3a769838");
     assert_eq!(checksum, "50b4c49c1630e6d843a53670bac445b4f00ae30a");
+}
+
+#[test]
+fn access_point_affects_info_and_checksum() {
+    let encode = |id| payload("fixture", "password", "10.2.3.4", "0123456789abcdef", id);
+    let a = encode("12");
+    let b = encode("37");
+    assert_ne!(a.0, b.0);
+    assert_ne!(a.2, b.2);
+    assert_eq!(a.1, b.1);
 }

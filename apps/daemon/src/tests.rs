@@ -15,6 +15,8 @@ fn fixture() -> Guardian {
 fn observation(kind: Kind, mode: Mode) -> Event {
     Event::Probe(
         Probe {
+            diagnostics: Value::Null,
+            access: None,
             kind,
             zone: Some("dorm".into()),
             network_id: Some("f".repeat(64)),
@@ -198,4 +200,25 @@ async fn teaching_rechecks_unknown_redirect_and_records_session_evidence() {
         "Teaching session offline and physical address verified"
     );
     g.jobs.abort_all();
+}
+
+#[tokio::test]
+async fn untrusted_network_blocks_login_and_stale_approval() {
+    let mut g = fixture();
+    g.active = true;
+    g.trusted.push("a".repeat(64));
+    let mut event = observation(Kind::AuthRequired, Mode::Guard);
+    let Event::Probe(p, _) = &mut event else {
+        unreachable!()
+    };
+    p.zone = Some("teaching".into());
+    p.diagnostics = json!({"session":"offline"});
+    g.event(event);
+    assert!(g.jobs.is_empty());
+    assert_eq!(g.detail, "Teaching network not trusted");
+    assert!(g
+        .command(json!({"op":"trust_teaching","network_id":"b".repeat(64)}))
+        .await
+        .is_err());
+    assert_eq!(g.trusted.len(), 1);
 }

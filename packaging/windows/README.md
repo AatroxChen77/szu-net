@@ -53,3 +53,26 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml verify_loc
 ~~~
 
 安装包和同名 .sig 必须一起上传到对应版本的发行草稿。CI 不持有私钥，不会自动发布。原始签名为 P-256 SHA-256 固定长度格式，覆盖平台、版本和安装包摘要。验签公钥随客户端编译。私钥由 Windows 当前用户 DPAPI 保护，位于 %LOCALAPPDATA%\SZU-Guardian-Signing\update-v1.dpapi。不要提交私钥。此签名仅用于应用更新校验，不提供 Windows Authenticode 身份认证。
+
+## alpha.9 兼容性回归检查
+
+以下链接固定到本次阅读的源码版本。右侧记录本项目的实现选择。
+
+| 参考源码 | 本项目的处理 |
+| --- | --- |
+| [Georgeupup/szu-network-guardian](https://github.com/Georgeupup/szu-network-guardian/blob/da81f205249bb3f413db60c94a19476aa2b89ed7/szu_guardian/srun.py) | 用会话接口区分在线、离线、未知。保留本项目的 TLS 验证。 |
+| [charles-webber/szu-network-monitor](https://github.com/charles-webber/szu-network-monitor/blob/48a1c9f8459a95123e63f46203d6a4e4ade99b98/src/SzuLoginHelper/srun/direct_route.go) | 接入点从门户发现。只提取数字编号和有效 IPv4，忽略外部跳转。 |
+| [t0dy/SZU-NetSentinel](https://github.com/t0dy/SZU-NetSentinel/blob/12f588518f24412355b058f62f7c825a6e040091/szu_sentinel/direct_network.py) | 过滤 Fake-IP。所有改动限定在应用内，保留系统代理设置。 |
+| [zhihebai/SZUConnect](https://github.com/zhihebai/SZUConnect/blob/e4efbf37ec1cb6d1900cc63739647fb77f570491/windows/SZUConnect/core/src/portal_wire.cpp) | 检查 challenge 返回状态是否冲突，核对客户端地址。 |
+| [cherry8027/szu-connect](https://github.com/cherry8027/szu-connect/blob/37d9984ef33e1a77c3f08f2f91b4226292b54259/src/Portal.cs) | 兼容多个明确的未登录响应。未知状态不能单独触发登录。 |
+| [Pigkeeper-F/szu-campus-auto-login](https://github.com/Pigkeeper-F/szu-campus-auto-login/blob/0cce329844de4f9f95cb2bb6366d30fa9597c71c/srun_protocol.py) | 兼容 challenge 的地址字段差异，仍要求与本机源地址一致。 |
+| [Sleepstars/SZU-login](https://github.com/Sleepstars/SZU-login/blob/22ac4c924ef6b29db1426f752155b9776d36658a/pkg/srun/client.go) | 分离接入点参数和客户端地址，认证参数统一使用核验后的值。 |
+
+在仓库根目录运行 `cargo test --workspace --locked`。回环测试只使用合成数据，覆盖过期、区域改变、挑战地址不一致和登录复查。手动验证需在已登录的教学区运行以下只读检查。
+
+~~~powershell
+cargo test --locked -p szu-network live_adapter_dns -- --ignored
+cargo test --locked -p szu-network live_teaching_session -- --ignored
+~~~
+
+前者要求网卡的 DNS 服务器可达，后者覆盖教学区与自动模式。两项都不会主动注销或登录。若默认路由是虚拟网卡，打开网络诊断比较默认路由和直连结果。只看到系统 DNS 时检查物理网卡 DNS 是否可达。不要根据单次外网失败推断账号失效。

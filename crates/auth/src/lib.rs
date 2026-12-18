@@ -15,6 +15,7 @@ pub enum Outcome {
     Invalid,
     Transient,
     Blocked,
+    AddressMismatch,
 }
 
 fn decode(bytes: &[u8], callback: &str) -> Option<Value> {
@@ -37,7 +38,7 @@ fn decode(bytes: &[u8], callback: &str) -> Option<Value> {
 
 async fn request(
     client: &Client,
-    url: &'static str,
+    url: &str,
     callback: &str,
     params: &[(&str, &str)],
 ) -> Option<Value> {
@@ -61,42 +62,67 @@ fn timestamp() -> Option<String> {
     )
 }
 
-async fn teaching(client: &Client, user: &str, password: &str, ip: &str) -> Option<Value> {
+fn valid_challenge(value: &Value, ip: &str) -> bool {
+    let ok = value["error"].as_str().or(value["res"].as_str()) == Some("ok");
+    ok && ["res", "error"]
+        .iter()
+        .all(|k| value.get(k).is_none_or(|s| s == "ok"))
+        && value["client_ip"].as_str().or(value["online_ip"].as_str()) == Some(ip)
+        && value.get("online_ip").is_none_or(|s| s == "" || s == ip)
+}
+async fn teaching(
+    client: &Client,
+    user: &str,
+    password: &str,
+    ip: &str,
+    point: &szu_network::AccessPoint,
+    endpoints: (&str, &str),
+) -> Option<Outcome> {
     let ts = timestamp()?;
     let challenge = request(
         client,
-        CHALLENGE,
+        endpoints.0,
         &format!("jQuery112404953340710317169_{ts}"),
         &[("username", user), ("ip", ip), ("_", &ts)],
     )
     .await?;
+    if !valid_challenge(&challenge, ip) {
+        return Some(Outcome::AddressMismatch);
+    }
     let token = challenge.get("challenge")?.as_str()?;
     if !(16..=128).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
-    let (info, hash, checksum) = srun::payload(user, password, ip, token);
+    let (info, hash, checksum) = srun::payload(user, password, ip, token, &point.id);
     let ts = timestamp()?;
+    let password_hash = format!("{{MD5}}{hash}");
+    let mut params = vec![
+        ("action", "login"),
+        ("username", user),
+        ("password", password_hash.as_str()),
+        ("ac_id", point.id.as_str()),
+        ("ip", ip),
+        ("chksum", &checksum),
+        ("info", &info),
+        ("n", "200"),
+        ("type", "1"),
+        ("os", "windows+10"),
+        ("name", "windows"),
+        ("double_stack", "0"),
+        ("_", &ts),
+    ];
+    let controller = point.controller.map(|v| v.to_string());
+    if let Some(ref addr) = controller {
+        params.push(("ac-ip", addr));
+    }
     request(
         client,
-        PORTAL,
+        endpoints.1,
         &format!("jQuery11240645308969735664_{ts}"),
-        &[
-            ("action", "login"),
-            ("username", user),
-            ("password", &format!("{{MD5}}{hash}")),
-            ("ac_id", "12"),
-            ("ip", ip),
-            ("chksum", &checksum),
-            ("info", &info),
-            ("n", "200"),
-            ("type", "1"),
-            ("os", "windows+10"),
-            ("name", "windows"),
-            ("double_stack", "0"),
-            ("_", &ts),
-        ],
+        &params,
     )
     .await
+    .map(|v| interpret("teaching", &v))
 }
 
 async fn dorm(client: &Client, user: &str, password: &str, ip: &str) -> Option<Value> {
@@ -176,12 +202,27 @@ pub async fn login(
     }
     tokio::time::timeout(timeout, async {
         let limit = (timeout / 2).min(Duration::from_secs(5));
-        let Some((ip, client)) = confirmed_client(zone, network_id, limit, timeout).await else {
+        let Some((ip, client, access)) = confirmed_client(zone, network_id, limit, timeout).await
+        else {
             return Outcome::Blocked;
         };
         let ip = ip.to_string();
         let result = match zone {
-            "teaching" => teaching(&client, username, password, &ip).await,
+            "teaching" => {
+                let Some(point) = access else {
+                    return Outcome::Blocked;
+                };
+                return teaching(
+                    &client,
+                    username,
+                    password,
+                    &ip,
+                    &point,
+                    (CHALLENGE, PORTAL),
+                )
+                .await
+                .unwrap_or(Outcome::Transient);
+            }
             "dorm" => dorm(&client, username, password, &ip).await,
             _ => return Outcome::Blocked,
         };
@@ -205,6 +246,18 @@ mod tests {
         assert!(!authorized("dorm", "", Some("")));
         assert!(authorized("dorm", "id", Some("id")));
         assert!(authorized("teaching", "id", None));
+    }
+    #[test]
+    fn challenge_must_match_route() {
+        let ip = "10.1.1.2";
+        assert!(valid_challenge(&json!({"error":"ok","client_ip":ip}), ip));
+        for bad in [
+            json!({"error":"ok","client_ip":"10.1.1.3"}),
+            json!({"error":"ok"}),
+            json!({"error":"ok","res":"fail","client_ip":ip}),
+        ] {
+            assert!(!valid_challenge(&bad, ip));
+        }
     }
     #[test]
     fn strict_jsonp() {
@@ -239,5 +292,53 @@ mod tests {
             interpret("teaching", &json!({"error_msg":"server busy"})),
             Outcome::Transient
         );
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/mock_portal.rs"]
+mod mock;
+#[tokio::test]
+async fn mock_login_checks_challenge_before_submission() {
+    for valid in [true, false] {
+        let mut steps = vec![(
+            "/challenge",
+            if valid {
+                r#"{"error":"ok","challenge":"0123456789abcdef","client_ip":"10.0.0.2"}"#
+            } else {
+                r#"{"error":"ok","challenge":"0123456789abcdef","client_ip":"10.0.0.3"}"#
+            },
+        )];
+        if valid {
+            steps.push(("ac_id=37", r#"{"error":"ok"}"#));
+        }
+        let (base, task) = mock::server(steps);
+        let point = szu_network::AccessPoint {
+            id: "37".into(),
+            controller: None,
+        };
+        let c = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let outcome = teaching(
+            &c,
+            "mock",
+            "mock-password",
+            "10.0.0.2",
+            &point,
+            (&format!("{base}/challenge"), &format!("{base}/login")),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            Some(if valid {
+                Outcome::Accepted
+            } else {
+                Outcome::AddressMismatch
+            })
+        );
+        task.join().unwrap();
     }
 }

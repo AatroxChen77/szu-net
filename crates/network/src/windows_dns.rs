@@ -11,12 +11,17 @@ use windows_sys::Win32::NetworkManagement::Dns::{
 
 static REQUESTS: Semaphore = Semaphore::const_new(2);
 
-pub(super) async fn lookup(host: String, port: u16, index: u32) -> Option<Vec<SocketAddr>> {
+pub(super) async fn lookup(
+    host: String,
+    port: u16,
+    index: u32,
+    server: Option<Ipv4Addr>,
+) -> Option<Vec<SocketAddr>> {
     // Keep the permit in the synchronous worker even if Tokio times out.
     let permit = REQUESTS.try_acquire().ok()?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        query(&host, port, index)
+        query(&host, port, index, server)
     })
     .await
     .ok()
@@ -33,8 +38,22 @@ impl Drop for Records {
     }
 }
 
-fn query(host: &str, port: u16, index: u32) -> Option<Vec<SocketAddr>> {
+fn query(host: &str, port: u16, index: u32, server: Option<Ipv4Addr>) -> Option<Vec<SocketAddr>> {
     let name: Vec<u16> = host.encode_utf16().chain([0]).collect();
+    // One sockaddr_in, owned until the synchronous DnsQueryEx returns.
+    let mut servers: windows_sys::Win32::NetworkManagement::Dns::DNS_ADDR_ARRAY =
+        unsafe { std::mem::zeroed() };
+    if let Some(server) = server {
+        servers.MaxCount = 1;
+        servers.AddrCount = 1;
+        servers.Family = windows_sys::Win32::Networking::WinSock::AF_INET;
+        let mut sa = [0i8; 32];
+        sa[..2].copy_from_slice(&servers.Family.to_ne_bytes().map(|v| v as i8));
+        sa[2..4].copy_from_slice(&53u16.to_be_bytes().map(|v| v as i8));
+        sa[4..8].copy_from_slice(&server.octets().map(|v| v as i8));
+        servers.AddrArray[0].MaxSa = sa;
+        servers.AddrArray[0].Data.DnsAddrUserDword = [16, 0, 0, 0, 0, 0, 0, 0];
+    }
     let request = DNS_QUERY_REQUEST {
         Version: DNS_QUERY_REQUEST_VERSION1,
         QueryName: name.as_ptr(),
@@ -45,8 +64,14 @@ fn query(host: &str, port: u16, index: u32) -> Option<Vec<SocketAddr>> {
                 | DNS_QUERY_NO_MULTICAST
                 | DNS_QUERY_TREAT_AS_FQDN,
         ),
-        pDnsServerList: ptr::null_mut(),
-        InterfaceIndex: index,
+        pDnsServerList: if server.is_some() {
+            &mut servers
+        } else {
+            ptr::null_mut()
+        },
+        // DnsQueryEx rejects a custom server list plus a nonzero interface
+        // index (ERROR_INVALID_PARAMETER). Prefer the adapter DNS server.
+        InterfaceIndex: if server.is_some() { 0 } else { index },
         pQueryCompletionCallback: None,
         pQueryContext: ptr::null_mut(),
     };
@@ -78,4 +103,48 @@ fn query(host: &str, port: u16, index: u32) -> Option<Vec<SocketAddr>> {
         }
     }
     (!addresses.is_empty()).then_some(addresses)
+}
+
+pub(super) fn proxy_enabled() -> Option<bool> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let key: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let name: Vec<u16> = "ProxyEnable".encode_utf16().chain([0]).collect();
+    let mut value = 0u32;
+    let mut len = 4;
+    // Only read the user proxy toggle, never server URLs or credentials.
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut len,
+        )
+    };
+    (code == 0).then_some(value != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires a reachable IPv4 DNS server on the Windows physical adapter"]
+    async fn live_adapter_dns() {
+        let default = crate::source(Ipv4Addr::new(1, 1, 1, 1)).unwrap();
+        let link = crate::identity::teaching_link(default)
+            .await
+            .unwrap()
+            .link
+            .unwrap();
+        assert!(link.dns.is_some());
+        let results = lookup(crate::TEACHING_HOST.into(), 443, link.index, link.dns).await;
+        assert!(results.is_some_and(|list| list
+            .iter()
+            .any(|v| matches!(v.ip(),std::net::IpAddr::V4(ip) if crate::usable(ip)))));
+    }
 }

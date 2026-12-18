@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0-alpha.9
+
+- Discover teaching access points using the SZU HTTPS portal, validate the client address before login and recognize additional session responses.
+- Filter proxy-generated DNS answers, query adapter DNS directly and verify dorm gateway identity with the Windows neighbor table.
+- Compare default and physical routes in Diagnostics. Export allowlisted results and optionally restrict teaching sign-in to remembered networks.
+- Exercise expired sessions, dynamic access points, challenge mismatches and synthetic login requests on loopback.
+
 ## 2.0.0-alpha.8
 
 - Check teaching sessions over HTTPS alongside connectivity probes on Windows. Verify the portal address and zone before using an explicit offline result to request login.

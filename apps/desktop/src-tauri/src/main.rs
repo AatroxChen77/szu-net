@@ -43,7 +43,30 @@ async fn quit_all(app: AppHandle) -> Result<(), String> {
 }
 
 fn sanitized(s: &Value) -> Value {
-    json!({"version":s["version"],"state":s["state"],"zone":s["zone"],"last_check":s["last_check"],"latency_ms":s["latency_ms"]})
+    let mut diagnostics = json!({});
+    let d = &s["diagnostics"];
+    for key in [
+        "physical",
+        "tunnel",
+        "proxy",
+        "fake",
+        "adapter_dns",
+        "system_dns",
+        "internet",
+        "access",
+        "default_route",
+    ] {
+        if let Some(v) = d[key].as_bool() {
+            diagnostics[key] = json!(v);
+        }
+    }
+    if matches!(
+        d["session"].as_str(),
+        Some("online" | "offline" | "mismatch" | "unknown" | "skipped")
+    ) {
+        diagnostics["session"] = d["session"].clone();
+    }
+    json!({"diagnostics":diagnostics,"version":s["version"],"state":s["state"],"zone":s["zone"],"last_check":s["last_check"],"latency_ms":s["latency_ms"]})
 }
 
 #[tauri::command]
@@ -302,9 +325,10 @@ mod tests {
     #[test]
     fn report_whitelists_metadata() {
         let value = super::sanitized(
-            &serde_json::json!({"username":"private","detail":"private","network_id":"private","state":"Online","config":{"dorm_network":"private"}}),
+            &serde_json::json!({"diagnostics":{"fake":true,"session":"private","secret":"private"},"username":"private","detail":"private","network_id":"private","state":"Online","config":{"dorm_network":"private"}}),
         );
         assert_eq!(value["state"], "Online");
+        assert_eq!(value["diagnostics"]["fake"], true);
         assert!(!value.to_string().contains("private"));
     }
 }
