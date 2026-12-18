@@ -242,3 +242,28 @@ async fn teaching_cadence_recovers_without_overriding_pause_or_short_intervals()
     g.event(observation(Kind::Online, Mode::Diagnostic));
     assert!(g.next.is_none());
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn dns_refresh_is_bounded_and_cancelled_on_pause() {
+    let mut g = fixture();
+    g.active = true;
+    let fallback = |mode| {
+        let mut event = observation(Kind::Online, mode);
+        if let Event::Probe(p, _) = &mut event {
+            p.diagnostics =
+                json!({"recent":true,"primary":"ok","internet":true,"session":"online"});
+        }
+        event
+    };
+    g.event(fallback(Mode::Diagnostic));
+    assert!(g.refresh.is_empty());
+    g.event(fallback(Mode::Guard));
+    g.event(fallback(Mode::Guard));
+    assert_eq!(g.refresh.len(), 1);
+    assert_eq!(g.state, State::Online);
+    assert!(g.jobs.is_empty());
+    g.command(json!({"op":"pause"})).await.unwrap();
+    assert!(g.refresh.is_empty());
+    assert_eq!(g.db.stats(now() - 60, now() + 1).unwrap()["attempts"], 0);
+}

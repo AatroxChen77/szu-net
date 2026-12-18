@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-beta.5
+
+- Renew recent probe addresses only after a valid live response. Limit reuse to ten minutes after fresh resolution and retry DNS separately after five seconds.
+- Offer signed Windows upgrades directly on Overview. Preview builds check daily by default and respect explicit opt-outs. Manual checks and offline rollback remain available in About.
+
 ## 2.0.0-beta.4
 
 - Recognize private Srun IPv4 redirects with matching client addresses, including numbered index pages and desktop/mobile portal variants.

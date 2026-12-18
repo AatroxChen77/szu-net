@@ -81,40 +81,6 @@ export function App() {
     else go(target);
   }
   const [available, showRelease] = useState("");
-  useEffect(() => {
-    let live = true;
-    async function check() {
-      if (localStorage.getItem("checkUpdates") !== "yes") {
-        showRelease("");
-        return;
-      }
-      const elapsed =
-        Date.now() - Number(localStorage.getItem("lastReleaseCheck"));
-      if (elapsed >= 0 && elapsed < 86400000) {
-        if (live && localStorage.getItem("releaseFor") === version)
-          showRelease(localStorage.getItem("newRelease") ?? "");
-        return;
-      }
-      try {
-        const result = await invoke<string | null>("check_updates");
-        if (!live || localStorage.getItem("checkUpdates") !== "yes") return;
-        localStorage.setItem("lastReleaseCheck", String(Date.now()));
-        localStorage.setItem("releaseFor", version);
-        localStorage.setItem("newRelease", result ?? "");
-        showRelease(result ?? "");
-      } catch {
-        /* Background checks retry next hour. */
-      }
-    }
-    void check();
-    const timer = setInterval(check, 3600000);
-    window.addEventListener("update-preference", check);
-    return () => {
-      live = false;
-      clearInterval(timer);
-      window.removeEventListener("update-preference", check);
-    };
-  }, []);
   const [prefs, setPrefs] = useState<{
     startup: boolean | null;
     hidden: boolean;
@@ -349,7 +315,7 @@ export function App() {
             </button>
           ))}
         </nav>
-        <button className="ghost" onClick={() => ask(true)}>
+        <button className="ghost" disabled={busy} onClick={() => ask(true)}>
           <Power />
           {t("退出守护", "Quit all")}
         </button>
@@ -367,9 +333,18 @@ export function App() {
           </select>
         </header>
         <div className="stack">
-          {page === 5 ? (
-            <About t={t} version={version} daemon={s?.version} />
-          ) : !s ? (
+          <About
+            t={t}
+            version={version}
+            daemon={s?.version}
+            mode={
+              page === 5 ? "full" : page === 0 && !welcome ? "banner" : "hidden"
+            }
+            onRelease={showRelease}
+            block={block}
+            busy={busy}
+          />
+          {page === 5 ? null : !s ? (
             <section className="card stack items-center py-16">
               <CloudOff />
               <h2>
@@ -403,7 +378,7 @@ export function App() {
               <History
                 {...props}
                 entries={entries?.slice(0, 3) ?? null}
-                more={() => go(3)}
+                more={() => navigate(3)}
               />
             </>
           ) : page === 1 ? (

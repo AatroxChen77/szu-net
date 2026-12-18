@@ -136,6 +136,8 @@ const translations: Record<string, string> = {
     "教学区已离线，已核对物理网卡地址",
   "Campus session address or zone mismatch":
     "校园网会话与本机地址或区域不符，已阻止认证",
+  "External DNS lookup failed but a recent address passed a live Internet check":
+    "外网域名解析异常，已用近期地址实时验证外网可达",
   "Teaching session and Internet verified": "教学区已认证，互联网可达",
   "Campus session query limited; login paused":
     "学校限制了会话查询，暂停登录，两分钟后可重查",

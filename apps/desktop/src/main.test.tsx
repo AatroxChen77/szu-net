@@ -270,3 +270,45 @@ it("explains an unverified Srun redirect without claiming the user is off campus
   fireEvent.click(screen.getByText("网络诊断"));
   expect(screen.getByText("深澜 IPv4 重定向")).toBeTruthy();
 });
+
+it("offers a preview upgrade on Overview and only installs on click", async () => {
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "installation") return { installed: true };
+    if (cmd === "check_updates") return "2.0.0-beta.6";
+    if (cmd === "install_release") throw "Invalid update signature";
+  });
+  render(<About mode="banner" version="2.0.0-beta.5" t={(zh) => zh} />);
+  const action = await screen.findByText("一键更新并重启");
+  expect(invoke).not.toHaveBeenCalledWith("install_release", expect.anything());
+  fireEvent.click(action);
+  await screen.findByText(/安装包签名无效/);
+  expect(invoke).toHaveBeenCalledWith("install_release", {
+    target: "2.0.0-beta.6",
+    revert: false,
+  });
+});
+it("reuses the daily result and keeps deferred updates accessible in About", async () => {
+  localStorage.setItem("releaseFor", "2.0.0-beta.5");
+  localStorage.setItem("lastReleaseCheck", String(Date.now()));
+  localStorage.setItem("newRelease", "2.0.0-beta.6");
+  vi.mocked(invoke).mockResolvedValue({ installed: true });
+  const props = { version: "2.0.0-beta.5", t: (zh: string) => zh };
+  const view = render(<About {...props} mode="banner" />);
+  fireEvent.click(await screen.findByText("稍后"));
+  expect(screen.queryByText("一键更新并重启")).toBeNull();
+  view.rerender(<About {...props} />);
+  expect(screen.getByText("下载并安装")).toBeTruthy();
+  expect(invoke).not.toHaveBeenCalledWith("check_updates");
+});
+it("honors disabled checks and never offers setup on portable copies", async () => {
+  localStorage.setItem("checkUpdates", "no");
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ installed: false })
+    .mockResolvedValueOnce("2.1.0");
+  render(<About version="2.0.0-beta.5" t={(zh) => zh} />);
+  await screen.findByText(/便携版/);
+  expect(invoke).not.toHaveBeenCalledWith("check_updates");
+  fireEvent.click(screen.getByText("检查更新"));
+  await screen.findByText(/发现新版 2.1.0/);
+  expect(screen.queryByText("下载并安装")).toBeNull();
+});

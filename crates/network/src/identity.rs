@@ -34,14 +34,19 @@ pub(super) struct TeachingSelection {
 
 // Windows adapter selection for both HTTPS and network-specific dorm consent.
 #[cfg(windows)]
-pub(super) async fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
+pub(super) async fn adapters(default: Ipv4Addr) -> Option<TeachingSelection> {
     let permit = DISCOVERY.try_acquire().ok()?;
-    let mut selection = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _permit = permit;
         windows::teaching_link(default)
     })
     .await
-    .ok()??;
+    .ok()?
+}
+
+#[cfg(windows)]
+pub(super) async fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
+    let mut selection = adapters(default).await?;
     if selection.default_virtual
         && selection.link.is_none()
         && (2..=3).contains(&selection.alternatives.len())

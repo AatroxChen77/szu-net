@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ShieldCheck, RefreshCw, Keyboard } from "lucide-react";
 import { Confirm, Toggle } from "./settings";
@@ -8,10 +8,18 @@ export function About({
   t,
   version,
   daemon,
+  mode = "full",
+  onRelease,
+  block,
+  busy = false,
 }: {
   t: T;
   version: string;
   daemon?: string;
+  mode?: "full" | "banner" | "hidden";
+  onRelease?: (v: string) => void;
+  block?: (v: boolean) => void;
+  busy?: boolean;
 }) {
   const [check, setCheck] = useState<"idle" | "checking" | "failed" | "done">(
     "idle",
@@ -22,7 +30,9 @@ export function About({
     previous?: string;
   }>();
   const [auto, setAuto] = useState(
-    () => localStorage.getItem("checkUpdates") === "yes",
+    () =>
+      (localStorage.getItem("checkUpdates") ??
+        (version.includes("-") ? "yes" : "no")) === "yes",
   );
   const [plan, select] = useState<{ target: string; revert: boolean }>();
   const [installing, setInstalling] = useState(false);
@@ -32,47 +42,133 @@ export function About({
       .then(info)
       .catch(() => {});
   }, []);
-  async function install() {
-    if (!plan || installing) return;
+  const generation = useRef(0);
+  const [later, defer] = useState("");
+  useEffect(() => {
+    onRelease?.(latest ?? "");
+  }, [latest, onRelease]);
+  useEffect(() => {
+    if (!auto) return;
+    function refresh() {
+      const age = Date.now() - Number(localStorage.getItem("lastReleaseCheck"));
+      if (
+        localStorage.getItem("releaseFor") === version &&
+        age >= 0 &&
+        age < 86400000
+      ) {
+        setLatest(localStorage.getItem("newRelease") || null);
+        setCheck("done");
+        return;
+      }
+      void updates(true);
+    }
+    refresh();
+    const id = setInterval(refresh, 3600000);
+    return () => {
+      generation.current++;
+      clearInterval(id);
+    };
+  }, [auto, version]);
+  async function install(selection = plan) {
+    if (!selection || installing || busy) return;
     select(undefined);
     setInstalling(true);
+    block?.(true);
     report("");
     try {
-      await invoke("install_release", plan);
+      await invoke("install_release", selection);
     } catch (e) {
       report(
-        e === "No signed rollback package"
+        e === "Release changed"
           ? t(
-              "无法取得已签名的当前版本，已取消升级以保留回滚能力。",
-              "No signed rollback copy available. Upgrade cancelled.",
+              "发行版本已变化，请在「关于」重新检查更新。",
+              "Release changed. Check again in About.",
             )
-          : e === "Invalid update signature"
+          : e === "No signed rollback package"
             ? t(
-                "安装包签名无效，已阻止安装。",
-                "Invalid signature. Installation blocked.",
+                "无法取得已签名的当前版本，已取消升级以保留回滚能力。",
+                "No signed rollback copy available. Upgrade cancelled.",
               )
-            : e === "Cannot store update"
+            : e === "Invalid update signature"
               ? t(
-                  "无法读写更新缓存，请检查磁盘空间和权限。",
-                  "Check update cache permissions and disk space.",
+                  "安装包签名无效，已阻止安装。",
+                  "Invalid signature. Installation blocked.",
                 )
-              : t(
-                  "安装未能启动。请检查连接、发行版和签名文件后重试。",
-                  "Could not launch setup. Check the connection, release and signature files.",
-                ),
+              : e === "Cannot store update"
+                ? t(
+                    "无法读写更新缓存，请检查磁盘空间和权限。",
+                    "Check update cache permissions and disk space.",
+                  )
+                : t(
+                    "安装未能启动。请检查连接、发行版和签名文件后重试。",
+                    "Could not launch setup. Check the connection, release and signature files.",
+                  ),
       );
     } finally {
       setInstalling(false);
+      block?.(false);
     }
   }
-  async function updates() {
-    setCheck("checking");
+  async function updates(background = false) {
+    const id = ++generation.current;
+    if (!background) {
+      setCheck("checking");
+      report("");
+      defer("");
+    }
     try {
-      setLatest(await invoke<string | null>("check_updates"));
+      const result = await invoke<string | null>("check_updates");
+      if (id !== generation.current) return;
+      const next = typeof result === "string" ? result : null;
+      localStorage.setItem("lastReleaseCheck", String(Date.now()));
+      localStorage.setItem("releaseFor", version);
+      localStorage.setItem("newRelease", next ?? "");
+      setLatest(next);
       setCheck("done");
     } catch {
-      setCheck("failed");
+      if (!background && id === generation.current) setCheck("failed");
     }
+  }
+  const progress = installing && (
+    <p role="status">
+      {t(
+        "正在准备并验证安装包，请勿退出…",
+        "Preparing and verifying setup. Keep the app open…",
+      )}
+    </p>
+  );
+  if (mode === "hidden") return null;
+  if (mode === "banner") {
+    if (!latest || later === latest || !installation?.installed) return null;
+    return (
+      <article className="card stack">
+        <div className="row">
+          <h2>
+            <RefreshCw />
+            {t("发现新版 ", "New release ")}
+            {latest}
+          </h2>
+          <button disabled={busy || installing} onClick={() => defer(latest)}>
+            {t("稍后", "Later")}
+          </button>
+        </div>
+        <p>
+          {t(
+            "将下载并验签，保留回滚包后重启守护。未保存的会话密码会丢失。",
+            "Verify the download, keep a rollback copy and restart Guardian. Session passwords will be lost.",
+          )}
+        </p>
+        <button
+          className="primary w-fit"
+          disabled={busy || installing}
+          onClick={() => void install({ target: latest, revert: false })}
+        >
+          {t("一键更新并重启", "Update and restart")}
+        </button>
+        {progress}
+        {error && <p role="alert">{error}</p>}
+      </article>
+    );
   }
   return (
     <>
@@ -115,13 +211,16 @@ export function About({
           onChange={(v) => {
             localStorage.setItem("checkUpdates", v ? "yes" : "no");
             setAuto(v);
-            window.dispatchEvent(new Event("update-preference"));
+            if (!v) {
+              setCheck("idle");
+              setLatest(null);
+            }
           }}
         />
         <button
           className="w-fit"
           disabled={check === "checking" || installing}
-          onClick={updates}
+          onClick={() => void updates()}
         >
           <RefreshCw />
           {check === "checking"
@@ -175,14 +274,7 @@ export function About({
             )}
           </p>
         )}
-        {installing && (
-          <p role="status">
-            {t(
-              "正在准备并验证安装包，请勿退出…",
-              "Preparing and verifying setup. Keep the app open…",
-            )}
-          </p>
-        )}
+        {progress}
         {error && <p role="alert">{error}</p>}
         <Confirm
           show={!!plan}
@@ -196,7 +288,7 @@ export function About({
             "Setup will close both processes and restart the app after verification. Session passwords are lost. Rollback changes binaries only.",
           )}
           cancel={() => select(undefined)}
-          confirm={install}
+          confirm={() => void install()}
           t={t}
         />
         <code className="select-text text-xs">

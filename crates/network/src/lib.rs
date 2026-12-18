@@ -258,12 +258,46 @@ pub async fn bounded(mut response: reqwest::Response, max: usize) -> Option<Vec<
     Some(body)
 }
 
+const PRIMARY: &str = "http://connect.rom.miui.com/generate_204";
+
+/// Refresh only an already known external probe on the current physical link.
+/// No session API, login, cached-address fallback or redirect following.
+#[cfg(windows)]
+pub async fn refresh_external_dns() {
+    let budget = Duration::from_secs(3);
+    let _ = timeout(budget, async {
+        let selection = identity::adapters(source(Ipv4Addr::new(1, 1, 1, 1))?).await?;
+        let link = selection.link?;
+        let route = Route {
+            ip: link.ip,
+            interface: Some(link.index),
+            dns: link.dns,
+            tunnel: selection.default_virtual,
+            flags: AtomicU8::new(0),
+        };
+        windows_dns::recent(&route, Url::parse(PRIMARY).ok()?.host_str()?)?;
+        Some(check_inner(&route, PRIMARY, None, budget, &mut false, false).await)
+    })
+    .await;
+}
+
 async fn check(
     route: &Route,
     url: &str,
     expected: Option<&[u8]>,
     limit: Duration,
     used_system_dns: &mut bool,
+) -> Signal {
+    check_inner(route, url, expected, limit, used_system_dns, true).await
+}
+
+async fn check_inner(
+    route: &Route,
+    url: &str,
+    expected: Option<&[u8]>,
+    limit: Duration,
+    used_system_dns: &mut bool,
+    allow_recent: bool,
 ) -> Signal {
     let start = Instant::now();
     let Ok(target) = Url::parse(url) else {
@@ -282,6 +316,7 @@ async fn check(
             *used_system_dns = system;
             (addresses, false)
         }
+        None if !allow_recent => return Signal::Dns,
         None => {
             #[cfg(windows)]
             if let Some(addr) = windows_dns::recent(route, host) {
@@ -326,9 +361,10 @@ async fn check(
     };
     if passed {
         #[cfg(windows)]
-        if !stale {
-            if let Some(addr) = peer.filter(|addr| v4.contains(addr)) {
-                windows_dns::remember(route, host, addr);
+        if let Some(addr) = peer.filter(|addr| v4.contains(addr)) {
+            windows_dns::validated(route, host, addr, stale);
+            if stale {
+                route.flags.fetch_or(16, Ordering::Relaxed);
             }
         }
         Signal::Pass
@@ -677,7 +713,7 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
             .flatten()
             .unwrap_or(Session::Unknown)
     };
-    const PRIMARY: &str = "http://connect.rom.miui.com/generate_204";
+
     let external_check = async {
         let primary = check(&route, PRIMARY, None, limit, &mut primary_system_dns);
         let secondary = check(
@@ -777,6 +813,13 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
         });
     }
     let flags = route.flags.load(Ordering::Relaxed);
+    if flags & 16 != 0
+        && kind == Kind::Online
+        && !matches!(session, Session::Limited | Session::Mismatch)
+    {
+        p.detail =
+            Some("External DNS lookup failed but a recent address passed a live Internet check");
+    }
     let proxy: Option<bool> = {
         #[cfg(windows)]
         {
@@ -1034,7 +1077,9 @@ mod session_tests {
             )
             .await
             .unwrap();
-            assert_eq!(p.detail, Some("Teaching session and Internet verified"));
+            assert_eq!(p.kind, Kind::Online);
+            assert_eq!(p.diagnostics["internet"], true);
+            assert!(matches!(p.detail,Some("Teaching session and Internet verified"|"External DNS lookup failed but a recent address passed a live Internet check")));
             assert_eq!(p.diagnostics["physical"], true);
             assert_eq!(p.diagnostics["session"], "online");
             let route = route.unwrap();

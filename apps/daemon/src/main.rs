@@ -39,6 +39,8 @@ struct Guardian {
     db: History,
     policy: Policy,
     jobs: JoinSet<Event>,
+    #[cfg(windows)]
+    refresh: JoinSet<()>,
     active: bool,
     state: State,
     detail: &'static str,
@@ -87,6 +89,8 @@ impl Guardian {
             db,
             policy: Policy::default(),
             jobs: JoinSet::new(),
+            #[cfg(windows)]
+            refresh: JoinSet::new(),
             active,
             state: if active {
                 State::Initializing
@@ -206,6 +210,8 @@ impl Guardian {
         self.sample = Some((ts, online));
     }
     async fn cancel(&mut self) {
+        #[cfg(windows)]
+        self.refresh.shutdown().await;
         self.jobs.shutdown().await;
         self.next = None;
         self.suspicious = false;
@@ -216,6 +222,8 @@ impl Guardian {
             return;
         }
         self.next = None;
+        #[cfg(windows)]
+        self.refresh.abort_all();
         self.set(State::Checking, "Checking connectivity");
         let cfg = self.cfg.clone();
         self.jobs.spawn(async move {
@@ -313,6 +321,22 @@ impl Guardian {
                 if self.network.is_some() && p.network_id.is_some() && self.network != p.network_id
                 {
                     self.reset_coverage();
+                }
+                // Reattempt DNS after a fallback without polling the campus
+                // session, changing the guard state, or triggering a login.
+                #[cfg(windows)]
+                if self.active
+                    && mode == Mode::Guard
+                    && p.kind == Kind::Online
+                    && p.diagnostics["recent"] == true
+                {
+                    while self.refresh.try_join_next().is_some() {}
+                    if self.refresh.is_empty() {
+                        self.refresh.spawn(async {
+                            sleep(Duration::from_secs(5)).await;
+                            szu_network::refresh_external_dns().await;
+                        });
+                    }
                 }
                 self.diagnostics = p.diagnostics;
                 self.network = p.network_id;

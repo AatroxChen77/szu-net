@@ -54,8 +54,8 @@ impl Cache {
 }
 static CACHE: Mutex<Cache> = Mutex::new(Cache(Vec::new()));
 
-// Only a fresh, validated HTTP response can populate this short-lived
-// fallback. It is never consulted for campus status or login requests.
+// Only the two external connectivity probes use this cache. A successful
+// response can extend the idle deadline but never the DNS age limit.
 #[derive(Clone, PartialEq, Eq)]
 struct Endpoint {
     tunnel: bool,
@@ -65,13 +65,35 @@ struct Endpoint {
     host: String,
 }
 #[derive(Default)]
-struct Recent(Vec<(Endpoint, Instant, SocketAddr)>);
+struct Recent(Vec<LivePeer>);
+const MAX_IDLE: Duration = Duration::from_secs(180);
+const MAX_DNS_AGE: Duration = Duration::from_secs(600);
+struct LivePeer {
+    key: Endpoint,
+    addr: SocketAddr,
+    idle_until: Instant,
+    hard_until: Instant,
+}
+impl LivePeer {
+    fn valid(&self, now: Instant) -> bool {
+        now < self.idle_until && now < self.hard_until
+    }
+}
 impl Recent {
     fn get(&self, key: &Endpoint, now: Instant) -> Option<SocketAddr> {
         self.0
             .iter()
-            .find(|(k, until, _)| k == key && *until > now)
-            .map(|v| v.2)
+            .find(|peer| &peer.key == key && peer.valid(now))
+            .map(|peer| peer.addr)
+    }
+    fn confirm(&mut self, key: &Endpoint, now: Instant, addr: SocketAddr) {
+        if let Some(peer) = self
+            .0
+            .iter_mut()
+            .find(|p| &p.key == key && p.addr == addr && p.valid(now))
+        {
+            peer.idle_until = now + MAX_IDLE;
+        }
     }
     fn remember(&mut self, key: Endpoint, now: Instant, addr: SocketAddr) {
         if !matches!(addr.ip(),std::net::IpAddr::V4(ip) if crate::usable(ip)&&!ip.is_private())
@@ -79,11 +101,16 @@ impl Recent {
         {
             return;
         }
-        self.0.retain(|(k, until, _)| k != &key && *until > now);
+        self.0.retain(|peer| peer.key != key && peer.valid(now));
         if self.0.len() >= 4 {
             self.0.remove(0);
         }
-        self.0.push((key, now + Duration::from_secs(180), addr));
+        self.0.push(LivePeer {
+            key,
+            addr,
+            idle_until: now + MAX_IDLE,
+            hard_until: now + MAX_DNS_AGE,
+        });
     }
 }
 static RECENT: Mutex<Recent> = Mutex::new(Recent(Vec::new()));
@@ -102,10 +129,41 @@ pub(super) fn recent(route: &crate::Route, host: &str) -> Option<SocketAddr> {
         .ok()?
         .get(&endpoint(route, host)?, Instant::now())
 }
-pub(super) fn remember(route: &crate::Route, host: &str, addr: SocketAddr) {
+pub(super) fn validated(route: &crate::Route, host: &str, addr: SocketAddr, reused: bool) {
     if let (Some(key), Ok(mut recent)) = (endpoint(route, host), RECENT.lock()) {
-        recent.remember(key, Instant::now(), addr);
+        if reused {
+            recent.confirm(&key, Instant::now(), addr);
+        } else {
+            recent.remember(key, Instant::now(), addr);
+        }
     }
+}
+
+#[test]
+fn validated_probe_survives_dns_outage_but_not_indefinitely() {
+    let key = Endpoint {
+        tunnel: true,
+        index: 9,
+        source: Ipv4Addr::new(10, 0, 0, 2),
+        server: None,
+        host: "probe".into(),
+    };
+    let mut recent = Recent::default();
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let addr = "1.1.1.1:80".parse().unwrap();
+    recent.remember(key.clone(), start, addr);
+    // 21:17:xx resolved, then a real HTTP 204 at +62s and +124s.
+    for n in [62, 124, 186, 248, 310, 372, 434, 496, 558] {
+        assert_eq!(recent.get(&key, at(n)), Some(addr));
+        recent.confirm(&key, at(n), addr);
+    }
+    assert!(recent.get(&key, at(600)).is_none());
+    recent.confirm(&key, at(601), addr);
+    assert!(recent.get(&key, at(602)).is_none());
+    recent.remember(key.clone(), at(605), addr);
+    recent.confirm(&key, at(700), "1.0.0.1:80".parse().unwrap());
+    assert!(recent.get(&key, at(785)).is_none());
 }
 
 #[test]
