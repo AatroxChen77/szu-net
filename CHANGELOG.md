@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-beta.3
+
+- Prefer Windows system DNS and its cache when a tunnel owns the default route. Keep the physical adapter for HTTP and HTTPS requests and retain adapter DNS fallback for slow or filtered answers.
+- Separate recently verified external probe addresses by tunnel state and test resolver selection and failure handling.
+
 ## 2.0.0-beta.2
 
 - Allow slow adapter DNS replies to complete while trying system DNS. Start a backup Internet check after 240 ms under a shared deadline.

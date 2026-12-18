@@ -53,6 +53,7 @@ pub(super) async fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection
                     ip: link.ip,
                     interface: Some(link.index),
                     dns: link.dns,
+                    tunnel: true,
                     flags: std::sync::atomic::AtomicU8::new(0),
                 };
                 let budget = std::time::Duration::from_millis(750);

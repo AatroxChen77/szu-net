@@ -51,6 +51,8 @@ struct Route {
     flags: AtomicU8,
     #[cfg(windows)]
     dns: Option<Ipv4Addr>,
+    #[cfg(windows)]
+    tunnel: bool,
     ip: Ipv4Addr,
     interface: Option<u32>,
 }
@@ -92,16 +94,30 @@ impl Route {
                     windows_dns::lookup(host.to_owned(), port, index, self.dns, self.ip).await?;
                 Some((self.filter(addresses, 1)?, false))
             };
-            let (first, second) = timeout(
-                budget,
-                hedge(adapter, system, Duration::from_millis(120), Option::is_some),
-            )
-            .await
-            .ok()?;
-            return first.flatten().or_else(|| second.flatten());
+            return timeout(budget, resolve_ordered(self.tunnel, adapter, system))
+                .await
+                .ok()?;
         }
         timeout(budget, system).await.ok()?
     }
+}
+
+// With a virtual default route a DHCP server address does not guarantee
+// a separate path. Try the Windows resolver (including its cache) before
+// requesting a wire-only query. HTTP stays pinned to the physical source.
+#[cfg(windows)]
+async fn resolve_ordered<T>(
+    tunnel: bool,
+    adapter: impl std::future::Future<Output = Option<T>>,
+    system: impl std::future::Future<Output = Option<T>>,
+) -> Option<T> {
+    let delay = Duration::from_millis(120);
+    let (first, second) = if tunnel {
+        hedge(system, adapter, delay, Option::is_some).await
+    } else {
+        hedge(adapter, system, delay, Option::is_some).await
+    };
+    first.flatten().or_else(|| second.flatten())
 }
 
 const DORM: Ipv4Addr = Ipv4Addr::new(172, 30, 255, 42);
@@ -606,6 +622,8 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     let route = Route {
         flags: AtomicU8::new(0),
         #[cfg(windows)]
+        tunnel: default_virtual,
+        #[cfg(windows)]
         dns: teaching_link.as_ref().and_then(|l| l.dns),
         ip: teaching_link.as_ref().map_or(default_ip, |link| link.ip),
         interface: teaching_link.as_ref().map(|link| link.index),
@@ -768,6 +786,8 @@ pub async fn diagnose(zone: &str, limit: Duration) -> Probe {
             flags: AtomicU8::new(0),
             #[cfg(windows)]
             dns: None,
+            #[cfg(windows)]
+            tunnel: false,
         };
         let result = check(
             &route,
@@ -1127,6 +1147,8 @@ mod regression {
             flags: AtomicU8::new(0),
             #[cfg(windows)]
             dns: None,
+            #[cfg(windows)]
+            tunnel: false,
         };
         for bit in [1, 2] {
             assert!(r
@@ -1249,4 +1271,39 @@ async fn live_external_series() {
         verified += usize::from(p.diagnostics["internet"] == true);
     }
     assert_eq!(verified, 13);
+}
+
+#[cfg(all(test, windows))]
+mod dns_order_tests {
+    use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_uses_system_cache_before_wire_queries() {
+        let hit = async { Some(2) };
+        assert_eq!(
+            resolve_ordered(true, async { panic!("unnecessary DHCP lookup") }, hit).await,
+            Some(2)
+        );
+        assert_eq!(
+            resolve_ordered(false, async { Some(1) }, async {
+                panic!("unexpected system lookup")
+            })
+            .await,
+            Some(1)
+        );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_still_recovers_from_filtered_or_stalled_system_dns() {
+        assert_eq!(
+            resolve_ordered(true, async { Some(1) }, async { None }).await,
+            Some(1)
+        );
+        assert_eq!(
+            resolve_ordered(true, async { Some(1) }, std::future::pending()).await,
+            Some(1)
+        );
+        assert_eq!(
+            resolve_ordered::<u8>(true, async { None }, async { None }).await,
+            None
+        );
+    }
 }

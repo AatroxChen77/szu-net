@@ -58,6 +58,7 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache(Vec::new()));
 // fallback. It is never consulted for campus status or login requests.
 #[derive(Clone, PartialEq, Eq)]
 struct Endpoint {
+    tunnel: bool,
     index: u32,
     source: Ipv4Addr,
     server: Option<Ipv4Addr>,
@@ -88,6 +89,7 @@ impl Recent {
 static RECENT: Mutex<Recent> = Mutex::new(Recent(Vec::new()));
 fn endpoint(route: &crate::Route, host: &str) -> Option<Endpoint> {
     Some(Endpoint {
+        tunnel: route.tunnel,
         index: route.interface?,
         source: route.ip,
         server: route.dns,
@@ -111,6 +113,7 @@ fn recent_probe_is_short_lived_and_scoped_to_the_link() {
     let mut c = Recent::default();
     let now = Instant::now();
     let k = Endpoint {
+        tunnel: true,
         index: 5,
         source: Ipv4Addr::new(10, 0, 0, 2),
         server: None,
@@ -123,6 +126,15 @@ fn recent_probe_is_short_lived_and_scoped_to_the_link() {
     let a = "1.1.1.1:80".parse().unwrap();
     c.remember(k.clone(), now, a);
     assert_eq!(c.get(&k, now), Some(a));
+    assert!(c
+        .get(
+            &Endpoint {
+                tunnel: false,
+                ..k.clone()
+            },
+            now
+        )
+        .is_none());
     assert!(c
         .get(
             &Endpoint {
