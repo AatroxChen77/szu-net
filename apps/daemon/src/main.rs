@@ -607,14 +607,22 @@ async fn main() -> Result<()> {
         .init();
     let listener = szu_platform::Listener::bind()?;
     let dir = szu_config::directory().map_err(anyhow::Error::msg)?;
-    let cfg = Settings::load(&dir).map_err(anyhow::Error::msg)?;
-    let db = History::open(&dir.join("history.sqlite"))?;
+    let mut cfg = Settings::load(&dir).map_err(anyhow::Error::msg)?;
+    let (db, recovered) = History::open_guarded(&dir)?;
+    if recovered {
+        cfg.stopped = true;
+        cfg.save(&dir).map_err(anyhow::Error::msg)?;
+    }
     let password = cfg.password().unwrap_or_else(|_| {
         tracing::warn!("Credential unavailable");
         None
     });
     let mut g = Guardian::new(dir, cfg, password, db);
     g.restore_guard()?;
+    if recovered {
+        g.persist_guard()?;
+        g.set(State::Paused, "History recovered; monitoring stopped");
+    }
     let (tx, mut rx) = mpsc::channel(32);
     let mut server = tokio::spawn(serve(listener, tx));
     let (signal, mut changes) = mpsc::channel(1);

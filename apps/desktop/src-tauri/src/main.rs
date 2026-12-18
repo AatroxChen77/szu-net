@@ -181,6 +181,7 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let mut actions = Vec::new();
     for (id, zh, en) in [
         ("show", "打开", "Open"),
+        ("diagnostics", "网络诊断", "Diagnostics"),
         ("check", "检测", "Check"),
         ("login", "重新认证", "Reauthenticate"),
         ("pause", "暂停", "Pause"),
@@ -217,9 +218,9 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show(app),
-            "settings" => {
+            target @ ("settings" | "diagnostics") => {
                 show(app);
-                let _ = app.emit("navigate", 4);
+                let _ = app.emit("navigate", if target == "settings" { 4 } else { 1 });
             }
             "ui" => app.exit(0),
             "quit" => {

@@ -240,3 +240,16 @@ it("never launches an update or a rollback without confirming the selected versi
     revert: false,
   });
 });
+
+it("explains recovery without silently resuming", async () => {
+  setup({
+    ...status,
+    active: false,
+    state: "Paused",
+    detail: "History recovered; monitoring stopped",
+  } as typeof status);
+  expect(await screen.findByText(/已保留损坏的记录/)).toBeTruthy();
+  expect(invoke).not.toHaveBeenCalledWith("request", {
+    request: { op: "resume" },
+  });
+});

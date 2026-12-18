@@ -240,10 +240,19 @@ export function App() {
     let timer: number | undefined;
     async function tick() {
       await poll();
-      if (live) timer = window.setTimeout(tick, failed ? 10000 : 3000);
+      if (live)
+        timer = window.setTimeout(
+          tick,
+          failed ? 10000 : document.hidden ? 15000 : 3000,
+        );
     }
+    const visible = () => {
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener("visibilitychange", visible);
     void tick();
     return () => {
+      document.removeEventListener("visibilitychange", visible);
       live = false;
       clearTimeout(timer);
       seq.current++;

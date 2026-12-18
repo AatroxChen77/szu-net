@@ -118,6 +118,8 @@ const translations: Record<string, string> = {
   "Cannot persist authentication guard":
     "无法保存认证保护状态，已阻止登录，请检查磁盘空间",
   Starting: "正在启动",
+  "History recovered; monitoring stopped":
+    "已保留损坏的记录，并新建了活动数据库。请核对账号后再恢复守护。",
   "Monitoring paused": "已暂停自动检测",
   "Checking connectivity": "正在检测网络连接",
   "Teaching session offline and physical address verified":

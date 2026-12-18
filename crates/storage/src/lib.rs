@@ -6,6 +6,29 @@ use std::path::Path;
 
 pub struct History(Connection);
 impl History {
+    /// Only replace a corrupt database. Leave original files together for recovery.
+    pub fn open_guarded(dir: &Path) -> Result<(Self, bool)> {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        let fallback = dir.join("history-recovered.sqlite");
+        if !fallback.try_exists()? {
+            match Self::open(&dir.join("history.sqlite")) {
+                Ok(db) => return Ok((db, false)),
+                Err(error) => {
+                    if !matches!(
+                        error
+                            .downcast_ref::<rusqlite::Error>()
+                            .and_then(|e| e.sqlite_error_code()),
+                        Some(DatabaseCorrupt | NotADatabase)
+                    ) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        let db = Self::open(&fallback)?;
+        let needs_stop = db.checkpoint()?.is_none();
+        Ok((db, needs_stop))
+    }
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -202,6 +225,31 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preserve_damaged_history_and_refuse_unknown_schemas() {
+        let dir = std::env::temp_dir().join(format!("szu-corrupt-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("history.sqlite");
+        std::fs::write(&file, b"not a database").unwrap();
+        let (db, repaired) = History::open_guarded(&dir).unwrap();
+        assert!(repaired);
+        assert_eq!(std::fs::read(&file).unwrap(), b"not a database");
+        db.save_checkpoint("locked").unwrap();
+        drop(db);
+        let (db, repaired) = History::open_guarded(&dir).unwrap();
+        assert!(!repaired);
+        assert_eq!(db.checkpoint().unwrap().as_deref(), Some("locked"));
+        drop(db);
+        std::fs::remove_file(dir.join("history-recovered.sqlite")).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch("PRAGMA user_version=99").unwrap();
+        drop(db);
+        assert!(History::open_guarded(&dir).is_err());
+        assert!(!dir.join("history-recovered.sqlite").exists());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
     #[test]
     fn gaps_and_rollover() {
         let db = History::open(Path::new(":memory:")).unwrap();

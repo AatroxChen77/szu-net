@@ -103,6 +103,14 @@ export function Account({ s, t, busy, run, welcome, done, dirty }: Props) {
           "Use your SZU network account. Unsaved passwords last only for this daemon session.",
         )}
       </p>
+      {welcome && (
+        <p>
+          {t(
+            "不确定区域时选自动。首次保存后建议先运行网络诊断。宿舍区需要单独授权。",
+            "Choose Auto if unsure. Run Diagnostics after saving. Dorm sign-in needs separate approval.",
+          )}
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-3">
         <label>
           {t("账号", "Username")}
@@ -341,6 +349,12 @@ export function Timers({
       }}
     >
       <h2>{t("检测参数（秒）", "Timing (seconds)")}</h2>
+      <p>
+        {t(
+          "教学区在线时，检测间隔最长 60 秒。异常后 5 秒复查，恢复后 15 秒内再次确认。",
+          "Teaching checks run at most 60 seconds apart while online. Suspected outages are rechecked after 5 seconds and recovery within 15 seconds.",
+        )}
+      </p>
       <div className="grid grid-cols-3 gap-3">
         {(["interval", "timeout", "auth_timeout"] as const).map((key, i) => (
           <label key={key}>

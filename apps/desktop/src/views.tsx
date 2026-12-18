@@ -60,10 +60,26 @@ function Guidance({ s, t, settings }: GuidedProps) {
     (!s.network_id || s.config.dorm_network !== s.network_id);
   const account = !s.configured || s.state === "CredentialsInvalid";
   const help: Record<string, string> = {
-    DnsFailure: t(
-      "域名解析失败。检查 DNS、代理和 VPN 设置，然后重新检测。",
-      "Check DNS, proxy and VPN settings, then run diagnostics again.",
-    ),
+    Paused:
+      s.detail === "History recovered; monitoring stopped"
+        ? translate(t, s.detail)
+        : "",
+    AuthRequired:
+      s.detail === "Teaching network not trusted"
+        ? t(
+            "打开网络诊断，核验并记住当前教学区网络。",
+            "Verify and remember this teaching network in Diagnostics.",
+          )
+        : translate(t, s.detail),
+    DnsFailure: s.diagnostics?.fake
+      ? t(
+          "代理返回了虚拟地址。请让代理为 net.szu.edu.cn 返回真实地址，再运行诊断。",
+          "Configure real DNS answers for net.szu.edu.cn in your proxy, then run Diagnostics.",
+        )
+      : t(
+          "域名解析失败。检查 DNS、代理和 VPN 设置，然后重新检测。",
+          "Check DNS, proxy and VPN settings, then run diagnostics again.",
+        ),
     NoNetwork: t(
       "未找到可用网络。检查网线或 Wi-Fi 连接后再检测。",
       "Check your cable or Wi-Fi connection and retry.",
@@ -73,14 +89,19 @@ function Guidance({ s, t, settings }: GuidedProps) {
       "Check the network and zone. No supported campus portal was identified.",
     ),
     Degraded:
-      s.detail === "Cannot persist authentication guard" ||
-      s.detail ===
-        "Tunnel is the default route and no unique physical adapter was found"
-        ? translate(t, s.detail)
-        : t(
-            "连接检测结果不一致。请用浏览器检查能否访问外网。",
-            "Probe results disagree. Check internet access in your browser.",
-          ),
+      s.diagnostics?.session === "online"
+        ? t(
+            "学校确认已登录，外网检测暂时失败。守护会自动复查，无需重新登录。",
+            "Your campus session is active. Internet access will be rechecked automatically.",
+          )
+        : s.detail === "Cannot persist authentication guard" ||
+            s.detail ===
+              "Tunnel is the default route and no unique physical adapter was found"
+          ? translate(t, s.detail)
+          : t(
+              "连接检测结果不一致。请用浏览器检查能否访问外网。",
+              "Probe results disagree. Check internet access in your browser.",
+            ),
     Backoff: t(
       "冷却期间仍可检测网络，重复点击认证不会加快恢复。",
       "You can check connectivity during cooldown. Repeated sign-in requests will not shorten it.",
@@ -174,6 +195,26 @@ export function Overview(props: GuidedProps) {
         </div>
       </section>
       <Guidance {...props} />
+      {s.diagnostics && (
+        <div className="card flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span>
+            {t("校园认证", "Session")} ·{" "}
+            {s.diagnostics.session === "online"
+              ? t("已确认", "Active")
+              : s.diagnostics.session === "offline"
+                ? t("需登录", "Sign-in needed")
+                : t("未确认", "Unknown")}
+          </span>
+          <span>
+            {s.diagnostics.physical
+              ? t("物理网卡直连", "Physical adapter")
+              : t("系统路由", "System route")}
+          </span>
+          {s.diagnostics.tunnel && (
+            <span>{t("虚拟默认路由", "Virtual default route")}</span>
+          )}
+        </div>
+      )}
       <div className="grid grid-cols-3 gap-3">
         <Metric
           icon={<Clock3 />}
@@ -184,7 +225,7 @@ export function Overview(props: GuidedProps) {
         />
         <Metric
           icon={<Activity />}
-          label={t("网络延迟", "Latency")}
+          label={t("检测耗时", "Check time")}
           value={s.latency_ms == null ? "—" : s.latency_ms + " ms"}
         />
         <Metric
