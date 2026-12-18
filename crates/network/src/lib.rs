@@ -85,7 +85,7 @@ impl Route {
         if let Some(index) = self.interface {
             if let Ok(Some(addresses)) = timeout(
                 (budget / 2).min(Duration::from_millis(300)),
-                windows_dns::lookup(host.to_owned(), port, index, self.dns),
+                windows_dns::lookup(host.to_owned(), port, index, self.dns, self.ip),
             )
             .await
             {
@@ -488,6 +488,9 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
         p.detail = Some("Tunnel is the default route and no unique physical adapter was found");
         return (p, None);
     }
+    let limit = limit
+        .saturating_sub(start.elapsed())
+        .max(Duration::from_millis(100));
     let route = Route {
         flags: AtomicU8::new(0),
         #[cfg(windows)]
@@ -589,6 +592,13 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     }
     if kind == Kind::DnsFailure && flags & 4 != 0 {
         p.detail = Some("Fake-IP filtered and DNS unavailable");
+    }
+    if matches!(
+        kind,
+        Kind::DnsFailure | Kind::Degraded | Kind::OutsideCampus
+    ) || session == Session::Unknown
+    {
+        invalidate_dns();
     }
     p.kind = kind;
     p.latency_ms = Some(start.elapsed().as_millis() as u64);
@@ -709,6 +719,11 @@ pub async fn confirmed_client(
         None
     };
     Some((route.ip, client, access))
+}
+
+pub fn invalidate_dns() {
+    #[cfg(windows)]
+    windows_dns::invalidate();
 }
 
 pub async fn watch(tx: Sender<()>) {

@@ -134,6 +134,7 @@ impl Guardian {
 
     async fn invalidate_network(&mut self, ts: u64) {
         self.cancel().await;
+        szu_network::invalidate_dns();
         self.network = None;
         self.diagnostics = Value::Null;
         self.detected = None;
@@ -354,6 +355,7 @@ impl Guardian {
                     );
                     return;
                 }
+                let recovering = self.suspicious || self.policy.retry_at(ts).is_some();
                 self.suspicious = matches!(
                     state,
                     State::DnsFailure | State::Degraded | State::NoNetwork | State::OutsideCampus
@@ -384,7 +386,11 @@ impl Guardian {
                     && self.network.is_some()
                     && (zone == "teaching"
                         || (zone == "dorm" && self.cfg.dorm_network == self.network));
-                match self.policy.observe(state, ts, self.cfg.interval, allowed) {
+                let mut interval = self.cfg.interval;
+                if state == State::Online && (self.cfg.zone == "teaching" || zone == "teaching") {
+                    interval = interval.min(if recovering { 15 } else { 60 });
+                }
+                match self.policy.observe(state, ts, interval, allowed) {
                     Decision::Login => {
                         let cfg = self.cfg.clone();
                         let zone = zone.to_owned();

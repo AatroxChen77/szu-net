@@ -174,7 +174,8 @@ pub(super) fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
             }
         }
         return Some(TeachingSelection {
-            link: choose_link(default, candidates.into_iter()).map(|(_, link)| link),
+            link: choose_link(default, candidates.iter().cloned()).map(|(_, link)| link),
+            alternatives: candidates.into_iter().map(|(_, l)| l).collect(),
             default_virtual,
         });
     }

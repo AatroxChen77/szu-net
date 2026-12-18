@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 // handle but cannot cancel a synchronous interface or ARP query.
 static DISCOVERY: Semaphore = Semaphore::const_new(1);
 
+#[derive(Clone)]
 pub(super) struct TeachingLink {
     pub ip: Ipv4Addr,
     pub index: u32,
@@ -28,21 +29,64 @@ pub(super) struct TeachingLink {
 pub(super) struct TeachingSelection {
     pub link: Option<TeachingLink>,
     pub default_virtual: bool,
+    alternatives: Vec<TeachingLink>,
 }
 
 // Windows adapter selection for both HTTPS and network-specific dorm consent.
 #[cfg(windows)]
 pub(super) async fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
     let permit = DISCOVERY.try_acquire().ok()?;
-    tokio::task::spawn_blocking(move || {
+    let mut selection = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         windows::teaching_link(default)
     })
     .await
-    .ok()
-    .flatten()
+    .ok()??;
+    if selection.default_virtual
+        && selection.link.is_none()
+        && (2..=3).contains(&selection.alternatives.len())
+    {
+        // Anonymous HTTPS evidence only. Never try credentials on candidate links.
+        let results = futures_util::future::join_all(selection.alternatives.drain(..).map(
+            |link| async move {
+                let route = crate::Route {
+                    ip: link.ip,
+                    interface: Some(link.index),
+                    dns: link.dns,
+                    flags: std::sync::atomic::AtomicU8::new(0),
+                };
+                let budget = std::time::Duration::from_millis(750);
+                let session =
+                    tokio::time::timeout(budget, crate::query_session(&route, budget, &mut None))
+                        .await
+                        .ok()
+                        .flatten();
+                matches!(
+                    session,
+                    Some(crate::Session::Online | crate::Session::Offline)
+                )
+                .then_some(link)
+            },
+        ))
+        .await;
+        selection.link = unique_verified(results);
+    }
+    Some(selection)
 }
 
+#[cfg(any(windows, test))]
+fn unique_verified<T>(results: Vec<Option<T>>) -> Option<T> {
+    let mut links = results.into_iter().flatten();
+    let first = links.next()?;
+    links.next().is_none().then_some(first)
+}
+#[cfg(test)]
+#[test]
+fn ambiguity_needs_exactly_one_verified_route() {
+    assert_eq!(unique_verified(vec![Some(1), None]), Some(1));
+    assert_eq!(unique_verified(vec![Some(1), Some(2)]), None);
+    assert_eq!(unique_verified(vec![None::<u8>, None]), None);
+}
 #[cfg(windows)]
 mod windows;
 

@@ -9,6 +9,55 @@ use windows_sys::Win32::NetworkManagement::Dns::{
     DNS_QUERY_TREAT_AS_FQDN, DNS_QUERY_WIRE_ONLY, DNS_RECORDA, DNS_TYPE_A,
 };
 
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(PartialEq, Eq, Clone)]
+struct Key {
+    host: String,
+    port: u16,
+    index: u32,
+    source: Ipv4Addr,
+    server: Option<Ipv4Addr>,
+}
+#[derive(Default)]
+struct Cache(Vec<(Key, Instant, Vec<SocketAddr>)>);
+impl Cache {
+    fn get(&mut self, key: &Key, now: Instant) -> Option<Vec<SocketAddr>> {
+        self.0.retain(|(_, until, _)| *until > now);
+        self.0
+            .iter()
+            .find(|(k, _, _)| k == key)
+            .map(|(_, _, v)| v.clone())
+    }
+    fn put(&mut self, key: Key, now: Instant, ttl: u32, addresses: &[SocketAddr]) {
+        self.0.retain(|(k, until, _)| *until > now && k != &key);
+        if ttl == 0
+            || addresses.is_empty()
+            || addresses
+                .iter()
+                .any(|a| !matches!(a.ip(),std::net::IpAddr::V4(ip) if crate::usable(ip)))
+        {
+            return;
+        }
+        if self.0.len() >= 16 {
+            self.0.remove(0);
+        }
+        self.0.push((
+            key,
+            now + Duration::from_secs(ttl.min(90).into()),
+            addresses.to_vec(),
+        ));
+    }
+}
+static CACHE: Mutex<Cache> = Mutex::new(Cache(Vec::new()));
+pub(super) fn invalidate() {
+    if let Ok(mut c) = CACHE.lock() {
+        c.0.clear();
+    }
+}
 static REQUESTS: Semaphore = Semaphore::const_new(2);
 
 pub(super) async fn lookup(
@@ -16,16 +65,29 @@ pub(super) async fn lookup(
     port: u16,
     index: u32,
     server: Option<Ipv4Addr>,
+    source: Ipv4Addr,
 ) -> Option<Vec<SocketAddr>> {
+    let key = Key {
+        host: host.clone(),
+        port,
+        index,
+        source,
+        server,
+    };
+    if let Some(hit) = CACHE.lock().ok()?.get(&key, Instant::now()) {
+        return Some(hit);
+    }
     // Keep the permit in the synchronous worker even if Tokio times out.
     let permit = REQUESTS.try_acquire().ok()?;
-    tokio::task::spawn_blocking(move || {
+    let (addresses, ttl) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         query(&host, port, index, server)
     })
     .await
     .ok()
-    .flatten()
+    .flatten()?;
+    CACHE.lock().ok()?.put(key, Instant::now(), ttl, &addresses);
+    Some(addresses)
 }
 
 struct Records(*mut DNS_RECORDA);
@@ -38,7 +100,12 @@ impl Drop for Records {
     }
 }
 
-fn query(host: &str, port: u16, index: u32, server: Option<Ipv4Addr>) -> Option<Vec<SocketAddr>> {
+fn query(
+    host: &str,
+    port: u16,
+    index: u32,
+    server: Option<Ipv4Addr>,
+) -> Option<(Vec<SocketAddr>, u32)> {
     let name: Vec<u16> = host.encode_utf16().chain([0]).collect();
     // One sockaddr_in, owned until the synchronous DnsQueryEx returns.
     let mut servers: windows_sys::Win32::NetworkManagement::Dns::DNS_ADDR_ARRAY =
@@ -90,10 +157,12 @@ fn query(host: &str, port: u16, index: u32, server: Option<Ipv4Addr>) -> Option<
         return None;
     }
     let mut addresses = Vec::new();
+    let mut ttl = 90u32;
     let mut record = records.0;
     // SAFETY: DNS API returned this linked list and Records retains it.
     while let Some(entry) = unsafe { record.as_ref() } {
         record = entry.pNext;
+        ttl = ttl.min(entry.dwTtl);
         if entry.wType == DNS_TYPE_A && entry.wDataLength == 4 {
             let ip = Ipv4Addr::from(unsafe { entry.Data.A.IpAddress }.to_ne_bytes());
             if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !ip.is_broadcast()
@@ -102,7 +171,7 @@ fn query(host: &str, port: u16, index: u32, server: Option<Ipv4Addr>) -> Option<
             }
         }
     }
-    (!addresses.is_empty()).then_some(addresses)
+    (!addresses.is_empty()).then_some((addresses, ttl))
 }
 
 pub(super) fn proxy_enabled() -> Option<bool> {
@@ -132,6 +201,32 @@ pub(super) fn proxy_enabled() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cache_expires_and_never_reuses_fake_or_cross_link_answers() {
+        let mut cache = Cache::default();
+        let key = Key {
+            host: "test".into(),
+            port: 443,
+            index: 3,
+            source: Ipv4Addr::new(10, 0, 0, 1),
+            server: None,
+        };
+        let now = Instant::now();
+        cache.put(key.clone(), now, 300, &["198.18.1.2:443".parse().unwrap()]);
+        assert!(cache.get(&key, now).is_none());
+        cache.put(key.clone(), now, 3, &["10.0.0.2:443".parse().unwrap()]);
+        assert!(cache.get(&key, now).is_some());
+        assert!(cache
+            .get(
+                &Key {
+                    index: 4,
+                    ..key.clone()
+                },
+                now
+            )
+            .is_none());
+        assert!(cache.get(&key, now + Duration::from_secs(3)).is_none());
+    }
     #[tokio::test]
     #[ignore = "requires a reachable IPv4 DNS server on the Windows physical adapter"]
     async fn live_adapter_dns() {
@@ -142,7 +237,14 @@ mod tests {
             .link
             .unwrap();
         assert!(link.dns.is_some());
-        let results = lookup(crate::TEACHING_HOST.into(), 443, link.index, link.dns).await;
+        let results = lookup(
+            crate::TEACHING_HOST.into(),
+            443,
+            link.index,
+            link.dns,
+            link.ip,
+        )
+        .await;
         assert!(results.is_some_and(|list| list
             .iter()
             .any(|v| matches!(v.ip(),std::net::IpAddr::V4(ip) if crate::usable(ip)))));

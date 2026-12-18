@@ -21,6 +21,8 @@ pub fn server(steps: Vec<(&'static str, &'static str)>) -> (String, std::thread:
                 );
                 std::thread::sleep(Duration::from_millis(3));
             };
+            // On Winsock accepted sockets inherit nonblocking mode.
+            conn.set_nonblocking(false).unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             let mut lines = BufReader::new(&conn).lines();
             let request = lines.next().unwrap().unwrap();

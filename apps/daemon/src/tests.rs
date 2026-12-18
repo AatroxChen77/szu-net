@@ -222,3 +222,23 @@ async fn untrusted_network_blocks_login_and_stale_approval() {
         .is_err());
     assert_eq!(g.trusted.len(), 1);
 }
+
+#[tokio::test]
+async fn teaching_cadence_recovers_without_overriding_pause_or_short_intervals() {
+    let mut g = fixture();
+    g.active = true;
+    g.cfg.zone = "teaching".into();
+    g.cfg.interval = 300;
+    g.event(observation(Kind::Online, Mode::Guard));
+    assert!(g.next.unwrap().0 <= now() + 60);
+    g.event(observation(Kind::DnsFailure, Mode::Guard));
+    assert!(g.next.unwrap().0 <= now() + 5);
+    g.event(observation(Kind::Online, Mode::Guard));
+    assert!(g.next.unwrap().0 <= now() + 15);
+    g.cfg.interval = 10;
+    g.event(observation(Kind::Online, Mode::Guard));
+    assert!(g.next.unwrap().0 <= now() + 10);
+    g.active = false;
+    g.event(observation(Kind::Online, Mode::Diagnostic));
+    assert!(g.next.is_none());
+}
