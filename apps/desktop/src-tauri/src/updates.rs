@@ -53,6 +53,22 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn beta_does_not_downgrade_or_leak_to_stable() {
+        let releases = json!([{"tag_name":"v2.0.0-beta.1","prerelease":true,"draft":false},{"tag_name":"v2.0.0-alpha.11","prerelease":true,"draft":false}]);
+        for (version, expected) in [
+            ("2.0.0-alpha.9", Some("2.0.0-beta.1")),
+            ("2.0.0-beta.1", None),
+            ("1.0.0", None),
+        ] {
+            assert_eq!(
+                newer(&releases, &version.parse().unwrap())
+                    .unwrap()
+                    .as_deref(),
+                expected
+            );
+        }
+    }
+    #[test]
     fn release_channels_and_semantic_order() {
         let items = json!([
           {"tag_name":"v2.0.0-alpha.10","draft":false,"prerelease":true},

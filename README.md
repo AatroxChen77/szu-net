@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md) · [Python 1.x](README_v1.md) · [Linux services](packaging/linux/README.md) · [MIT](LICENSE)
 
-A desktop and headless network guardian for Shenzhen University. **2.0.0-alpha.9** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
+A desktop and headless network guardian for Shenzhen University. **2.0.0-beta.1** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
 
 ![Guardian dashboard with synthetic data](assets/guardian-v2.png)
 
@@ -18,7 +18,7 @@ Use Ctrl+1 through Ctrl+6 to switch sections or Ctrl+, for settings. Save accoun
 
 ## Windows VPN behavior
 
-Campus probes and sign-in ignore HTTP proxy settings. In Teaching mode, Windows selects the physical default adapter or the only eligible physical adapter behind a tunnel. It tries that adapter’s DNS first and falls back to system DNS. The request stays bound to the selected source address. VPN policies that intercept or block local connections still apply. If several adapters qualify without a physical default, the diagnostic reports an ambiguous route.
+Campus probes and sign-in ignore HTTP proxy settings. In Teaching mode, Windows selects the physical default adapter or the only eligible physical adapter behind a tunnel. It tries that adapter’s DNS first and falls back to system DNS. The request stays bound to the selected source address. VPN policies that intercept or block local connections still apply. Behind a tunnel, up to three physical candidates can be disambiguated by anonymous HTTPS checks. Ambiguous results block login. Teaching checks run at most 60 seconds apart. After confirmed database corruption the original files are retained and a new history starts with automatic monitoring stopped.
 
 ## Windows recovery
 

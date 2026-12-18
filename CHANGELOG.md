@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.0-beta.1
+
+- Begin Windows stability testing with resumable, time-limited process sampling and redacted network diagnostics.
+- Exercise upgrade channel ordering, older configuration defaults and recovery in Windows CI.
+
+## 2.0.0-alpha.11
+
+- Preserve damaged SQLite files and stop automatic monitoring when starting a replacement history.
+- Show authentication and route details on the overview, add tray diagnostics and reduce hidden-window polling.
+
+## 2.0.0-alpha.10
+
+- Bound teaching checks to one minute and recheck recovery within 15 seconds.
+- Respect DNS TTLs with a short adapter-specific cache. Discard answers after failures, network changes and wake.
+- When a tunnel has multiple physical candidates, require unique HTTPS session evidence before selecting one.
+
 ## 2.0.0-alpha.9
 
 - Discover teaching access points using the SZU HTTPS portal, validate the client address before login and recognize additional session responses.

@@ -39,6 +39,14 @@ $app = Start-Process -WindowStyle Hidden -FilePath $desktop -WorkingDirectory $r
 try {
     $first = Wait-TestDaemon
     if ($first.HasExited -or $first.Path -ne $daemon) { throw 'Unexpected daemon path' }
+    $csv = Join-Path ([IO.Path]::GetTempPath()) ("guardian-test-" + [guid]::NewGuid() + ".csv")
+    try {
+        & "$PSScriptRoot/measure-guardian.ps1" -Directory $root -Report $csv -DurationSeconds 1
+        & "$PSScriptRoot/measure-guardian.ps1" -Directory $root -Report $csv -DurationSeconds 1 -Resume
+        $rows = @(Import-Csv -LiteralPath $csv)
+        if ($rows.Count -lt 2 -or $rows[0].state -ne 'Paused' -or !$rows[0].desktopId -or !$rows[0].version -or
+            ($rows[0].PSObject.Properties.Name -match 'username|password|network_id|detail')) { throw 'Unexpected soak data' }
+    } finally { Remove-Item -LiteralPath $csv -ErrorAction SilentlyContinue }
     $first.Kill()
     if (!$first.WaitForExit(5000)) { throw 'Test daemon did not exit' }
     $second = Wait-TestDaemon

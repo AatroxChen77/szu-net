@@ -10,6 +10,7 @@ for (const [width, height] of [
       const now = Math.floor(Date.now() / 1000);
       const fixture = {
         active: true,
+        diagnostics: { physical: true, tunnel: true, session: "online" },
         configured: true,
         remember: false,
         zone: "teaching",
@@ -67,6 +68,7 @@ for (const [width, height] of [
     });
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "网络在线" })).toBeVisible();
+    await expect(page.getByText("虚拟默认路由")).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("overview.png") });
     await page.getByLabel("Language / 语言").selectOption("en");
     await page.getByRole("button", { name: "Settings" }).click();

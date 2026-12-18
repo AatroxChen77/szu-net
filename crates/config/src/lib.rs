@@ -257,6 +257,21 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
     #[test]
+    fn older_config_defaults_are_safe_and_future_fields_are_preserved_on_error() {
+        let dir = std::env::temp_dir().join(format!("guardian-compat-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "interval=300").unwrap();
+        let cfg = Settings::load(&dir).unwrap();
+        assert_eq!(cfg.interval, 300);
+        assert!(!cfg.auto_guard && !cfg.remember && cfg.dorm_network.is_none());
+        fs::write(&path, "future_flag=true").unwrap();
+        assert!(Settings::load(&dir).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "future_flag=true");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+    #[test]
     fn session_roundtrip() {
         let dir = std::env::temp_dir().join(format!("szu-config-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
