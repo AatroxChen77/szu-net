@@ -173,3 +173,29 @@ async fn cancellation_keeps_reserved_cooldown() {
     assert_eq!(restarted.state, State::Backoff);
     assert!(restarted.jobs.is_empty());
 }
+
+#[tokio::test]
+async fn teaching_rechecks_unknown_redirect_and_records_session_evidence() {
+    let mut g = fixture();
+    g.active = true;
+    g.cfg.zone = "teaching".into();
+    g.cfg.interval = 300;
+    for _ in 0..2 {
+        g.event(observation(Kind::OutsideCampus, Mode::Guard));
+    }
+    assert!(g.next.unwrap().0 <= now() + 60);
+    assert!(g.jobs.is_empty());
+    let mut event = observation(Kind::AuthRequired, Mode::Guard);
+    let Event::Probe(p, _) = &mut event else {
+        unreachable!()
+    };
+    p.zone = Some("teaching".into());
+    p.detail = Some("Teaching session offline and physical address verified");
+    g.event(event);
+    assert_eq!(g.state, State::Authenticating);
+    assert_eq!(
+        g.detail,
+        "Teaching session offline and physical address verified"
+    );
+    g.jobs.abort_all();
+}

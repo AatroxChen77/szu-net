@@ -3849,7 +3849,7 @@ dependencies = [
 
 [[package]]
 name = "szu-ipc"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
  "serde_json",
  "szu-platform",
@@ -3858,7 +3858,7 @@ dependencies = [
 
 [[package]]
 name = "szu-net-desktop"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
  "base64 0.22.1",
  "reqwest 0.12.28",
@@ -3878,7 +3878,7 @@ dependencies = [
 
 [[package]]
 name = "szu-platform"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
  "fs2",
  "keyring",

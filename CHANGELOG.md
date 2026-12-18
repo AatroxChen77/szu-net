@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-alpha.8
+
+- Check teaching sessions over HTTPS alongside connectivity probes on Windows. Verify the portal address and zone before using an explicit offline result to request login.
+- Recheck unrecognized redirects within one minute in Teaching mode. Record session decisions without account details or URLs.
+
 ## 2.0.0-alpha.7
 
 - Prefer adapter-specific DNS for Windows teaching-zone traffic, with a bounded fallback to system DNS.

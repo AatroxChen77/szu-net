@@ -226,7 +226,9 @@ impl Guardian {
             .filter(|(observed, _)| *observed == state)
             .map_or(detail, |(_, detail)| detail);
         self.set(state, detail);
-        let delay = if state == State::Backoff {
+        let delay = if state == State::OutsideCampus && self.cfg.zone == "teaching" {
+            delay.min(60)
+        } else if state == State::Backoff {
             delay.min(self.cfg.interval)
         } else {
             delay
@@ -329,7 +331,10 @@ impl Guardian {
                             self.detail = "Cannot persist authentication guard";
                             return;
                         }
-                        self.set(State::Authenticating, "Campus authentication");
+                        self.set(
+                            State::Authenticating,
+                            p.detail.unwrap_or("Campus authentication"),
+                        );
                         self.jobs.spawn(async move {
                             Event::Login(
                                 szu_auth::login(

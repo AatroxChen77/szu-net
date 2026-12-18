@@ -46,6 +46,8 @@ szu-net shutdown
 
 ## Behavior and storage
 
+Windows Teaching mode checks the school's HTTPS session status alongside the probes. An explicit offline response can initiate sign-in when the school's page confirms zone 12 and the physical adapter's address. An active session suppresses redundant login even when connectivity checks fail. Unrecognized redirects are rechecked within one minute.
+
 A successful primary HTTP 204 probe avoids extra traffic. On failure a second provider checks for exact content. DNS errors, timeouts and unexpected redirects do not authorize login. The client rechecks the route and recognized portal before submitting credentials. A successful portal response requires another connectivity check. Unrecognized captive pages, missing gateway data and tunnel-only routes may require manual sign-in.
 
 Configuration and SQLite history live under the OS configuration directory in `szu-net/`. Events are retained for seven days and coverage samples for 90 days. Local calendar days use the host time zone. Availability is sampled internet reachability during monitoring, excluding unobserved periods. Successful probes alone cannot identify the campus. No analytics backend is used. Probes contact MIUI and, on failure, Microsoft.

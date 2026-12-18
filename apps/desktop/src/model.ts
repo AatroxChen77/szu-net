@@ -104,6 +104,15 @@ const translations: Record<string, string> = {
   Starting: "正在启动",
   "Monitoring paused": "已暂停自动检测",
   "Checking connectivity": "正在检测网络连接",
+  "Teaching session offline and physical address verified":
+    "教学区已离线，已核对物理网卡地址",
+  "Campus session address or zone mismatch":
+    "校园网会话与本机地址或区域不符，已阻止认证",
+  "Teaching session and Internet verified": "教学区已认证，互联网可达",
+  "Teaching session active but Internet probe failed":
+    "教学区已认证，但外网检测失败",
+  "Teaching status unavailable and redirect unrecognized":
+    "无法查询教学区认证状态，且未识别到校园网登录页",
   "Internet reachable": "可访问互联网",
   "Campus login required": "需要登录校园网",
   "Tunnel is the default route and no unique physical adapter was found":
