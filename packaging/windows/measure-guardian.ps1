@@ -50,10 +50,11 @@ do {
         version = if ($value.version -cmatch '^[0-9]+[.][0-9]+[.][0-9]+(-[a-z]+[.][0-9]+)?$') { $value.version }
         physical = $value.diagnostics.physical -eq $true
         tunnel = $value.diagnostics.tunnel -eq $true
+        campusFallback = $value.diagnostics.campus_fallback -eq $true
         adapterDns = $value.diagnostics.adapter_dns -eq $true
         systemDns = $value.diagnostics.system_dns -eq $true
         fakeIp = $value.diagnostics.fake -eq $true
-        session = if ($value.diagnostics.session -cin 'online','offline','skipped','unknown','mismatch') { $value.diagnostics.session }
+        session = if ($value.diagnostics.session -cin 'online','offline','skipped','unknown','conflict','unverified','limited','verified','mismatch') { $value.diagnostics.session }
         desktopId = $desktop.Id
         desktopPrivateBytes = $desktop.PrivateMemorySize64
         desktopHandles = $desktop.HandleCount

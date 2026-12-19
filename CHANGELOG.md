@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-beta.6
+
+- Keep campus HTTPS reachable during DNS outages on selected 172.31/16 physical links. Recheck failed connectivity within 60 seconds without relaxing authentication cooldowns.
+- Verify offline replies carrying the local address against the portal. Distinguish status conflicts, address mismatches and unverified pages in diagnostics.
+
 ## 2.0.0-beta.5
 
 - Renew recent probe addresses only after a valid live response. Limit reuse to ten minutes after fresh resolution and retry DNS separately after five seconds.

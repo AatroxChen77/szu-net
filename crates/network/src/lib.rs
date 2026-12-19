@@ -48,6 +48,11 @@ fn usable(ip: Ipv4Addr) -> bool {
         && !ip.is_multicast()
         && !ip.is_link_local()
 }
+fn campus_endpoint(ip: Ipv4Addr, interface: Option<u32>) -> Option<SocketAddr> {
+    (interface.is_some() && matches!(ip.octets(), [172, 31, _, _]))
+        .then_some(SocketAddr::from(([172, 31, 63, 36], 443)))
+}
+
 struct Route {
     flags: AtomicU8,
     #[cfg(windows)]
@@ -77,6 +82,31 @@ impl Route {
         }
         self.flags.fetch_or(bit, Ordering::Relaxed);
         Some(addresses)
+    }
+    // Only for the fixed campus HTTPS origin on a physical SZU subnet.
+    // Keep the hostname, TLS validation and source binding. Never use an
+    // intercepted Location as an address or as a destination for credentials.
+    async fn teaching_addresses(&self, limit: Duration) -> Option<Vec<SocketAddr>> {
+        self.teaching_lookup(limit, |budget| self.resolve(TEACHING_HOST, 443, budget))
+            .await
+    }
+    async fn teaching_lookup<F: std::future::Future<Output = Option<(Vec<SocketAddr>, bool)>>>(
+        &self,
+        limit: Duration,
+        resolve: impl FnOnce(Duration) -> F,
+    ) -> Option<Vec<SocketAddr>> {
+        let fallback = campus_endpoint(self.ip, self.interface);
+        let budget = if fallback.is_some() {
+            (limit / 4).min(Duration::from_millis(650))
+        } else {
+            limit
+        };
+        if let Some((addresses, _)) = resolve(budget).await {
+            return Some(addresses);
+        }
+        let peer = fallback?;
+        self.flags.fetch_or(32, Ordering::Relaxed);
+        Some(vec![peer])
     }
     async fn resolve(
         &self,
@@ -406,6 +436,8 @@ enum Session {
     Online,
     Offline,
     Mismatch,
+    Conflict,
+    Unverified,
     Unknown,
 }
 
@@ -427,7 +459,12 @@ fn parse_session(body: &[u8], ip: Ipv4Addr) -> Session {
     let error = data["error"].as_str();
     let res = data["res"].as_str();
     if error.is_some() && res.is_some() && error != res {
-        return Session::Mismatch;
+        return Session::Conflict;
+    }
+    if let Some(client) = data.get("client_ip").filter(|v| !v.is_null() && *v != "") {
+        if client.as_str().and_then(|s| s.parse().ok()) != Some(ip) {
+            return Session::Mismatch;
+        }
     }
     match error.or(res) {
         Some("speed_limit_error") => Session::Limited,
@@ -436,7 +473,9 @@ fn parse_session(body: &[u8], ip: Ipv4Addr) -> Session {
         }
         Some("ok") => Session::Mismatch,
         Some("not_online_error" | "ip_not_online_error" | "not_online")
-            if data["online_ip"].is_null() || data["online_ip"] == "" =>
+            if data["online_ip"].is_null()
+                || data["online_ip"] == ""
+                || data["online_ip"].as_str().and_then(|s| s.parse().ok()) == Some(ip) =>
         {
             Session::Offline
         }
@@ -595,7 +634,7 @@ async fn query_session(
     {
         return Some(Session::Limited);
     }
-    let (addresses, _) = route.resolve(TEACHING_HOST, 443, limit).await?;
+    let addresses = route.teaching_addresses(limit).await?;
     let client = builder(route.ip, limit)
         .resolve_to_addrs(TEACHING_HOST, &addresses)
         .build()
@@ -634,7 +673,7 @@ async fn read_status(
     Some(if access.is_some() {
         Session::Offline
     } else {
-        Session::Mismatch
+        Session::Unverified
     })
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -644,7 +683,13 @@ fn combine(external: External, session: Session) -> Verdict {
     match session {
         Session::Offline | Session::Verified => (Kind::AuthRequired, Some("teaching")),
         Session::Online | Session::Limited if external.2 => (Kind::Online, None),
-        Session::Online | Session::Limited | Session::Mismatch if external.0 != Kind::Online => {
+        Session::Online
+        | Session::Limited
+        | Session::Mismatch
+        | Session::Conflict
+        | Session::Unverified
+            if external.0 != Kind::Online =>
+        {
             (Kind::Degraded, None)
         }
         _ => (external.0, external.1),
@@ -780,6 +825,10 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
         p.detail = Some("Teaching session offline and physical address verified");
     } else if session == Session::Limited {
         p.detail = Some("Campus session query limited; login paused");
+    } else if session == Session::Conflict {
+        p.detail = Some("Campus session response has conflicting status fields");
+    } else if session == Session::Unverified {
+        p.detail = Some("Campus session offline but portal verification failed");
     } else if session == Session::Mismatch {
         p.detail = Some("Campus session address or zone mismatch");
     } else if session == Session::Online {
@@ -815,7 +864,10 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
     let flags = route.flags.load(Ordering::Relaxed);
     if flags & 16 != 0
         && kind == Kind::Online
-        && !matches!(session, Session::Limited | Session::Mismatch)
+        && matches!(
+            session,
+            Session::Online | Session::Unknown | Session::Skipped
+        )
     {
         p.detail =
             Some("External DNS lookup failed but a recent address passed a live Internet check");
@@ -830,7 +882,7 @@ async fn inspect(zone: &str, limit: Duration) -> (Probe, Option<Route>) {
             None
         }
     };
-    p.diagnostics = json!({"recent":flags&8!=0,"primary":code(primary),"secondary":code(secondary),"retry":code(retry),"physical":route.interface.is_some(),"tunnel":default_virtual,"proxy":proxy,"fake":flags&4!=0,"adapter_dns":flags&1!=0,"system_dns":flags&2!=0,"internet":kind==Kind::Online||external.0==Kind::Online||external.2,"session":match session{Session::Verified=>"verified",Session::Limited=>"limited",Session::Skipped=>"skipped",Session::Online=>"online",Session::Offline=>"offline",Session::Unknown=>"unknown",Session::Mismatch=>"mismatch"},"access":p.access.is_some()});
+    p.diagnostics = json!({"campus_fallback":flags&32!=0,"recent":flags&8!=0,"primary":code(primary),"secondary":code(secondary),"retry":code(retry),"physical":route.interface.is_some(),"tunnel":default_virtual,"proxy":proxy,"fake":flags&4!=0,"adapter_dns":flags&1!=0,"system_dns":flags&2!=0,"internet":kind==Kind::Online||external.0==Kind::Online||external.2,"session":match session{Session::Verified=>"verified",Session::Limited=>"limited",Session::Skipped=>"skipped",Session::Online=>"online",Session::Offline=>"offline",Session::Unknown=>"unknown",Session::Mismatch=>"mismatch",Session::Conflict=>"conflict",Session::Unverified=>"unverified"},"access":p.access.is_some()});
     if session == Session::Online {
         p.zone = Some("teaching".into());
         p.network_id = teaching_link.as_ref().map(|l| l.id.clone());
@@ -945,7 +997,7 @@ pub async fn confirmed_client(
     let route = route?;
     let mut client = builder(route.ip, request_timeout);
     if zone == "teaching" {
-        let (addresses, _) = timeout(limit, route.resolve(TEACHING_HOST, 443, limit))
+        let addresses = timeout(limit, route.teaching_addresses(limit))
             .await
             .ok()??;
         client = client.resolve_to_addrs(TEACHING_HOST, &addresses);
@@ -1069,6 +1121,27 @@ mod session_tests {
     #[tokio::test]
     #[cfg(windows)]
     #[ignore = "read-only test on an authenticated SZU teaching network"]
+    async fn live_fixed_campus_endpoint_without_dns() {
+        let default = source(Ipv4Addr::new(1, 1, 1, 1)).unwrap();
+        let link = identity::teaching_link(default)
+            .await
+            .unwrap()
+            .link
+            .unwrap();
+        let peer = campus_endpoint(link.ip, Some(link.index)).unwrap();
+        let client = builder(link.ip, Duration::from_secs(4))
+            .resolve(TEACHING_HOST, peer)
+            .build()
+            .unwrap();
+        assert_eq!(
+            read_status(&client, BASE, link.ip, &mut None).await,
+            Some(Session::Online)
+        );
+        assert!(discover(&client, BASE, link.ip).await.is_some());
+    }
+    #[tokio::test]
+    #[cfg(windows)]
+    #[ignore = "read-only test on an authenticated SZU teaching network"]
     async fn live_teaching_session() {
         for zone in ["teaching", "auto", "teaching", "auto"] {
             let (p, route) = timeout(
@@ -1077,6 +1150,7 @@ mod session_tests {
             )
             .await
             .unwrap();
+            eprintln!("{:?} {}", p.detail, p.diagnostics);
             assert_eq!(p.kind, Kind::Online);
             assert_eq!(p.diagnostics["internet"], true);
             assert!(matches!(p.detail,Some("Teaching session and Internet verified"|"External DNS lookup failed but a recent address passed a live Internet check")));
@@ -1084,7 +1158,7 @@ mod session_tests {
             assert_eq!(p.diagnostics["session"], "online");
             let route = route.unwrap();
             let limit = Duration::from_secs(3);
-            let (addresses, _) = route.resolve(TEACHING_HOST, 443, limit).await.unwrap();
+            let addresses = route.teaching_addresses(limit).await.unwrap();
             let client = builder(route.ip, limit)
                 .resolve_to_addrs(TEACHING_HOST, &addresses)
                 .build()
@@ -1126,18 +1200,84 @@ mod session_tests {
         );
     }
 
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn dns_failure_uses_only_the_fixed_campus_origin() {
+        let mut route = Route {
+            ip: Ipv4Addr::new(172, 31, 99, 2),
+            interface: Some(9),
+            dns: None,
+            tunnel: true,
+            flags: AtomicU8::new(0),
+        };
+        let limit = Duration::from_secs(4);
+        let resolved = SocketAddr::from(([172, 31, 99, 3], 443));
+        assert_eq!(
+            route
+                .teaching_lookup(limit, |_| async { Some((vec![resolved], true)) })
+                .await,
+            Some(vec![resolved])
+        );
+        assert_eq!(route.flags.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            route
+                .teaching_lookup(limit, |budget| async move {
+                    assert!(budget <= Duration::from_millis(650));
+                    None
+                })
+                .await,
+            Some(vec![SocketAddr::from(([172, 31, 63, 36], 443))])
+        );
+        assert_ne!(route.flags.load(Ordering::Relaxed) & 32, 0);
+        route.interface = None;
+        assert!(route
+            .teaching_lookup(limit, |_| async { None })
+            .await
+            .is_none());
+    }
+    #[test]
+    fn campus_fallback_is_scoped_and_conflicts_never_login() {
+        let ip = Ipv4Addr::new(172, 31, 99, 2);
+        assert_eq!(campus_endpoint(ip, Some(9)).unwrap().port(), 443);
+        assert!(campus_endpoint(ip, None).is_none());
+        assert!(campus_endpoint(Ipv4Addr::new(192, 168, 0, 2), Some(9)).is_none());
+        assert_eq!(
+            parse_session(
+                br#"{"error":"not_online_error","online_ip":"172.31.99.3"}"#,
+                ip
+            ),
+            Session::Mismatch
+        );
+        assert_eq!(
+            parse_session(
+                br#"{"error":"not_online_error","client_ip":"172.31.99.3"}"#,
+                ip
+            ),
+            Session::Mismatch
+        );
+        for status in [Session::Mismatch, Session::Conflict, Session::Unverified] {
+            assert_eq!(
+                combine(
+                    External(Kind::AuthRequired, Some("teaching"), false),
+                    status
+                ),
+                (Kind::Degraded, None)
+            );
+        }
+    }
     #[test]
     fn alternate_offline_codes_and_conflicts() {
         let ip = Ipv4Addr::LOCALHOST;
         for body in [
             r#"check({"res":"ip_not_online_error"})"#,
             r#"{"error":"not_online"}"#,
+            r#"{"error":"not_online_error","online_ip":"127.0.0.1"}"#,
         ] {
             assert_eq!(parse_session(body.as_bytes(), ip), Session::Offline);
         }
         assert_eq!(
             parse_session(br#"check({"error":"not_online_error","res":"ok"})"#, ip),
-            Session::Mismatch
+            Session::Conflict
         );
     }
     #[test]
@@ -1213,6 +1353,34 @@ mod regression {
         task.join().unwrap();
     }
     #[tokio::test]
+    async fn offline_with_matching_address_needs_confirmed_portal() {
+        let (base, task) = mock::server(vec![
+            (
+                "/cgi-bin/rad_user_info",
+                r#"{"error":"not_online_error","online_ip":"10.0.0.2"}"#,
+            ),
+            (
+                "/index_1.html",
+                r#"<meta content="0;url=/srun_portal_pc?ac_id=12">"#,
+            ),
+            ("ac_id=12", "var CONFIG={acid:'12',ip:'10.0.0.2'};"),
+        ]);
+        let c = builder(Ipv4Addr::LOCALHOST, Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let mut access = None;
+        let status = read_status(&c, &base, Ipv4Addr::new(10, 0, 0, 2), &mut access)
+            .await
+            .unwrap();
+        assert_eq!(status, Session::Offline);
+        assert_eq!(access.unwrap().id, "12");
+        assert_eq!(
+            combine(External(Kind::DnsFailure, None, false), status),
+            (Kind::AuthRequired, Some("teaching"))
+        );
+        task.join().unwrap();
+    }
+    #[tokio::test]
     async fn mismatched_controller_page_blocks_login() {
         let (base, task) = mock::server(vec![
             ("/cgi-bin/rad_user_info", r#"{"res":"not_online"}"#),
@@ -1227,7 +1395,7 @@ mod regression {
             .unwrap();
         assert_eq!(
             read_status(&c, &base, Ipv4Addr::new(10, 0, 0, 2), &mut None).await,
-            Some(Session::Mismatch)
+            Some(Session::Unverified)
         );
         task.join().unwrap();
     }

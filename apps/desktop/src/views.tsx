@@ -97,6 +97,10 @@ function Guidance({ s, t, settings }: GuidedProps) {
         : s.detail === "IPv4 Srun redirect detected but not verified" ||
             s.detail === "Campus session query limited; login paused" ||
             s.detail === "Campus session address or zone mismatch" ||
+            s.detail ===
+              "Campus session response has conflicting status fields" ||
+            s.detail ===
+              "Campus session offline but portal verification failed" ||
             s.detail === "Cannot persist authentication guard" ||
             s.detail ===
               "Tunnel is the default route and no unique physical adapter was found"
@@ -346,6 +350,8 @@ export function Diagnostics(props: GuidedProps) {
     limited: t("查询受限，暂停登录", "Rate limited, login paused"),
     online: t("已认证", "Active"),
     offline: t("已离线", "Offline"),
+    conflict: t("会话状态冲突", "Conflicting session fields"),
+    unverified: t("离线，认证入口未核实", "Offline, portal unverified"),
     mismatch: t("地址或区域冲突", "Address or zone mismatch"),
     skipped: t("未查询", "Skipped"),
     unknown: t("未确认", "Unknown"),
@@ -364,6 +370,10 @@ export function Diagnostics(props: GuidedProps) {
       <Guidance {...props} />
       {[
         [t("学校认证会话", "Campus session"), sessions[d?.session ?? ""]],
+        [
+          t("已尝试学校 HTTPS 备用地址", "Campus HTTPS fallback attempted"),
+          flag(d?.campus_fallback),
+        ],
         [
           t("默认路由外网可达", "Default route reachable"),
           flag(d?.default_route),

@@ -16,6 +16,7 @@ export type Snapshot = {
       | "fake"
       | "system_dns"
       | "adapter_dns"
+      | "campus_fallback"
       | "recent"
       | "internet"
       | "access"
@@ -134,6 +135,10 @@ const translations: Record<string, string> = {
     "检测到深澜 IPv4 认证页，尚未通过学校站点核验。守护会自动复查，请勿在陌生页面输入密码。",
   "Teaching session offline and physical address verified":
     "教学区已离线，已核对物理网卡地址",
+  "Campus session response has conflicting status fields":
+    "学校返回的会话状态相互矛盾，已暂停认证",
+  "Campus session offline but portal verification failed":
+    "学校报告已离线，认证页的接入点或本机地址暂未核实，将自动重试",
   "Campus session address or zone mismatch":
     "校园网会话与本机地址或区域不符，已阻止认证",
   "External DNS lookup failed but a recent address passed a live Internet check":

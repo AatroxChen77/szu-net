@@ -2,7 +2,7 @@
 
 [English](README.md) · [旧版 Python 使用说明](README_v1_zh.md) · [Linux 服务部署](packaging/linux/README.md)
 
-深圳大学校园网守护工具。当前版本 **2.0.0-beta.5** 优先提供 Windows x64 预览，教学区实测和连续运行验收待完成。宿舍区、Linux 和 macOS 处于实验阶段。
+深圳大学校园网守护工具。当前版本 **2.0.0-beta.6** 优先提供 Windows x64 预览，教学区实测和连续运行验收待完成。宿舍区、Linux 和 macOS 处于实验阶段。
 
 ![概览页，使用模拟数据](assets/guardian-v2.png)
 
@@ -61,3 +61,7 @@
 | `szu-net logs --limit 20` | 最近二十条活动 |
 
 Windows PowerShell 在程序目录下使用 `.\szu-net.exe`。其余命令、构建步骤和退出码见 [English README](README.md)。
+
+### 教学区断线恢复
+
+Windows 在已选定的 172.31.0.0/16 物理网卡上解析学校站点超时时，会尝试已核实的校内备用地址，保留学校域名和 HTTPS 证书校验。检测失败后最长等待 60 秒复查，密码错误锁定和认证冷却仍然有效。网络诊断中可查看是否使用备用地址。

@@ -267,3 +267,27 @@ async fn dns_refresh_is_bounded_and_cancelled_on_pause() {
     assert!(g.refresh.is_empty());
     assert_eq!(g.db.stats(now() - 60, now() + 1).unwrap()["attempts"], 0);
 }
+
+#[tokio::test]
+async fn long_dns_outage_rechecks_until_verified_offline() {
+    let mut g = fixture();
+    g.active = true;
+    g.cfg.zone = "teaching".into();
+    g.cfg.interval = 300;
+    for kind in [Kind::Degraded, Kind::DnsFailure] {
+        for _ in 0..12 {
+            g.event(observation(kind, Mode::Guard));
+            assert!(g.next.unwrap().0 <= now() + 60);
+            assert!(g.jobs.is_empty());
+        }
+    }
+    let mut event = observation(Kind::AuthRequired, Mode::Guard);
+    let Event::Probe(p, _) = &mut event else {
+        unreachable!()
+    };
+    p.zone = Some("teaching".into());
+    p.diagnostics = json!({"campus_fallback":true,"session":"offline"});
+    g.event(event);
+    assert_eq!(g.state, State::Authenticating);
+    g.jobs.abort_all();
+}

@@ -95,6 +95,8 @@ impl Policy {
         if observation != AuthRequired {
             let delay = match observation {
                 OutsideCampus => interval,
+                // Recheck connectivity independently of login cooldowns.
+                DnsFailure | Degraded => self.failure_delay().min(interval.clamp(15, 60)),
                 _ => self.failure_delay(),
             };
             return Decision::Wait(observation, delay);
@@ -163,7 +165,7 @@ mod tests {
         let mut policy = Policy::default();
         for i in 0..249 {
             let state = if i < 153 { DnsFailure } else { Degraded };
-            assert!(matches!(policy.observe(state, i*300, 60, true),Wait(s,1..=900) if s==state));
+            assert!(matches!(policy.observe(state, i*300, 60, true),Wait(s,1..=60) if s==state));
         }
     }
     #[test]
