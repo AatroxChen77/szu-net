@@ -51,6 +51,7 @@ fn sanitized(s: &Value) -> Value {
         "proxy",
         "fake",
         "adapter_dns",
+        "campus_fallback",
         "recent",
         "system_dns",
         "internet",
@@ -63,7 +64,17 @@ fn sanitized(s: &Value) -> Value {
     }
     if matches!(
         d["session"].as_str(),
-        Some("verified" | "limited" | "online" | "offline" | "mismatch" | "unknown" | "skipped")
+        Some(
+            "verified"
+                | "conflict"
+                | "unverified"
+                | "limited"
+                | "online"
+                | "offline"
+                | "mismatch"
+                | "unknown"
+                | "skipped"
+        )
     ) {
         diagnostics["session"] = d["session"].clone();
     }
@@ -85,6 +96,54 @@ fn sanitized(s: &Value) -> Value {
         }
     }
     json!({"diagnostics":diagnostics,"version":s["version"],"state":s["state"],"zone":s["zone"],"last_check":s["last_check"],"latency_ms":s["latency_ms"]})
+}
+
+#[tauri::command]
+async fn export_stats(app: AppHandle, from: u64, to: u64) -> Result<bool, String> {
+    if from >= to || to - from > 90 * 86400 + 3600 {
+        return Err("Invalid range".into());
+    }
+    let Some(path) = app
+        .dialog()
+        .file()
+        .set_file_name("guardian-stats.json")
+        .add_filter("JSON", &["json"])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let path = path.into_path().map_err(|_| "Invalid path")?;
+    if path
+        .extension()
+        .is_none_or(|v| !v.eq_ignore_ascii_case("json"))
+    {
+        return Err("Expected JSON".into());
+    }
+    let mut report = szu_ipc::call(json!({"op":"stats","from":from,"to":to-1})).await?;
+    let count = report["quality"]["issue_count"]
+        .as_u64()
+        .ok_or("Incompatible statistics")?;
+    for page in 1..count.div_ceil(100) {
+        let batch = szu_ipc::call(json!({"op":"stats","from":from,"to":to-1,"page":page})).await?;
+        if batch["quality"]["issue_count"] != count {
+            return Err("Statistics changed".into());
+        }
+        report["quality"]["issues"]
+            .as_array_mut()
+            .ok_or("Statistics unavailable")?
+            .extend_from_slice(
+                batch["quality"]["issues"]
+                    .as_array()
+                    .ok_or("Missing page")?,
+            );
+    }
+    report["quality"]["timeline_order"] =
+        json!(["offline_seconds", "online_seconds", "uncertain_seconds"]);
+    let mut output = tempfile::NamedTempFile::new_in(path.parent().ok_or("Invalid path")?)
+        .map_err(|_| "Cannot write report")?;
+    serde_json::to_writer_pretty(&mut output, &report).map_err(|_| "Cannot write report")?;
+    output.persist(path).map_err(|_| "Cannot save report")?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -322,6 +381,7 @@ fn main() {
             updates::check_updates,
             installer::install_release,
             installer::installation,
+            export_stats,
             export_report
         ])
         .run(tauri::generate_context!())

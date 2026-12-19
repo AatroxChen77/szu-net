@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0-beta.7
+
+- Separate coverage, verified uptime, inconclusive checks and confirmed loss. Show a 24-hour timeline, daily durations and the longest online streak.
+- Group adjacent failures with observed boundaries and causes. Track verified automatic recovery, daily mean and P95 check times, and per-version comparisons. Export the selected interval as JSON.
+- Preserve historical gaps and keep previous releases available for rollback.
+
 ## 2.0.0-beta.6
 
 - Keep campus HTTPS reachable during DNS outages on selected 172.31/16 physical links. Recheck failed connectivity within 60 seconds without relaxing authentication cooldowns.

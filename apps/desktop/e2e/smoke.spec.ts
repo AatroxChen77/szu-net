@@ -49,14 +49,59 @@ for (const [width, height] of [
                 }));
               case "stats":
                 return {
+                  quality: {
+                    from: 1767225600,
+                    to: 1767312000,
+                    timeline_start: 1767225600,
+                    timeline: Array.from({ length: 24 }, (_, i) =>
+                      i === 8
+                        ? [900, 2100, 600]
+                        : i < 4
+                          ? [0, 0, 0]
+                          : [0, 3600, 0],
+                    ),
+                    longest: 54000,
+                    auto_attempts: 2,
+                    auto_successes: 1,
+                    latency: { mean: 184, p95: 352, count: 54 },
+                    versions: [
+                      {
+                        version: "2.0.0-beta.7",
+                        monitored: 150,
+                        online: 90,
+                        latency: { p95: 352 },
+                        attempts: 2,
+                        successes: 1,
+                      },
+                    ],
+                    page: 0,
+                    issue_count: 1,
+                    issues: [
+                      {
+                        start: 1767254400,
+                        end: 1767255900,
+                        recovered: true,
+                        causes: ["dns", "portal"],
+                        version: "2.0.0-beta.7",
+                      },
+                    ],
+                  },
                   online_secs: 90,
                   known_secs: 100,
-                  unknown_secs: 10,
+                  uncertain_secs: 20,
+                  unknown_secs: 30,
+                  faults: { Degraded: 1, DnsFailure: 2 },
                   outages: 1,
                   attempts: 1,
                   avg_recovery_secs: 10,
                   daily: [
-                    { day: "2026-01-01", online_secs: 90, known_secs: 100 },
+                    {
+                      day: "2026-01-01",
+                      online_secs: 90,
+                      known_secs: 100,
+                      uncertain_secs: 20,
+                      unknown_secs: 30,
+                    },
                   ],
                 };
               default:
@@ -84,8 +129,26 @@ for (const [width, height] of [
     ]) {
       await page.getByRole("button", { name, exact: true }).click();
       await expect(page.locator("h1")).toHaveText(name);
-      if (name === "Statistics")
-        await expect(page.getByText("90%", { exact: true })).toBeVisible();
+      if (name === "Statistics") {
+        await expect(page.getByText("75%", { exact: true })).toBeVisible();
+        await expect(page.getByText("80%", { exact: true })).toBeVisible();
+        await expect(page.getByText("20 s", { exact: true })).toBeVisible();
+        await expect(page.getByRole("application").last()).toContainText("0s");
+        await page.getByLabel("Language / 语言").selectOption("zh");
+        await expect(
+          page.getByText("验证在线率", { exact: true }),
+        ).toBeVisible();
+        await page.locator(".quality-strip button").nth(8).click();
+        await expect(
+          page.getByText("DNS 解析失败 · 需要校园网认证"),
+        ).toBeVisible();
+        await expect(page.getByText("50% · 1 / 2")).toBeVisible();
+        await expect(
+          page.getByText("15 min 0 s", { exact: false }).first(),
+        ).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath("stats.png") });
+        await page.getByLabel("Language / 语言").selectOption("en");
+      }
       expect(
         await page
           .locator("main")

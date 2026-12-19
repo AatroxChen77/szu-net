@@ -1,3 +1,4 @@
+import type { Quality } from "./quality";
 import { invoke } from "@tauri-apps/api/core";
 export type Config = {
   zone: string;
@@ -52,6 +53,7 @@ export type Entry = Pick<Snapshot, "state" | "detail"> & { ts: number };
 type Sample = {
   online_secs: number;
   known_secs: number;
+  uncertain_secs?: number;
   attempts: number;
   outages: number;
 };
@@ -59,7 +61,12 @@ export type Stats = Sample & {
   unknown_secs: number;
   faults?: Record<string, number>;
   avg_recovery_secs: number | null;
-  daily: (Sample & { day: string })[];
+  daily: (Sample & {
+    day: string;
+    unknown_secs?: number;
+    latency?: Quality["latency"];
+  })[];
+  quality?: Quality;
 };
 export type Request = { op: string; [key: string]: unknown };
 export const rpc = <T>(request: Request) => invoke<T>("request", { request });
@@ -83,10 +90,15 @@ export const zones: Record<string, string[]> = {
   teaching: ["教学区", "Teaching"],
   dorm: ["宿舍区", "Dormitory"],
 };
-export const ratio = (s: Sample) =>
-  s.known_secs ? +((100 * s.online_secs) / s.known_secs).toFixed(1) : null;
-export const percentage = (s: Sample) =>
-  ratio(s) === null ? "—" : ratio(s) + "%";
+export const monitored = (s: Sample) => s.known_secs + (s.uncertain_secs ?? 0);
+export function fraction(part: number, total: number) {
+  if (!total) return "—";
+  const rounded = +((100 * part) / total).toFixed(1);
+  if (rounded === 100 && part < total) return ">99.9%";
+  if (rounded === 0 && part > 0) return "<0.1%";
+  return rounded + "%";
+}
+export const percentage = (s: Sample) => fraction(s.online_secs, monitored(s));
 export function duration(seconds: number | null) {
   if (seconds === null) return "—";
   const n = Math.max(0, Math.round(seconds));

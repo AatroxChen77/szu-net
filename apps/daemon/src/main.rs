@@ -52,7 +52,9 @@ struct Guardian {
     network: Option<String>,
     detected: Option<String>,
     online_since: Option<u64>,
-    sample: Option<(u64, bool)>,
+    last_confirmed_online: bool,
+    sample: Option<(u64, State, Option<u64>, bool)>,
+    automatic: Option<i64>,
     outage: Option<u64>,
     suspicious: bool,
 }
@@ -108,7 +110,9 @@ impl Guardian {
             network: None,
             detected: None,
             online_since: None,
+            last_confirmed_online: false,
             sample: None,
+            automatic: None,
             outage: None,
             suspicious: false,
         }
@@ -182,18 +186,31 @@ impl Guardian {
     }
     fn reset_coverage(&mut self) {
         self.sample = None;
+        self.automatic = None;
+        self.last_confirmed_online = false;
         self.outage = None;
         self.online_since = None;
     }
-    fn sample(&mut self, ts: u64, online: bool) {
-        if let Some((previous, up)) = self.sample {
+    fn sample(&mut self, ts: u64, state: State) {
+        let online = state == State::Online;
+        let down = matches!(state, State::AuthRequired | State::NoNetwork);
+        if let Some((previous, prior, latency, dns)) = self.sample {
             if ts < previous || ts - previous > self.cfg.interval.max(60) + 15 {
                 self.reset_coverage();
             } else {
-                if self.db.span(previous, ts, up).is_err() {
+                let kind = match prior {
+                    State::Online => "online",
+                    State::NoNetwork => "network",
+                    State::AuthRequired => "portal",
+                    State::DnsFailure => "dns",
+                    _ if dns => "dns",
+                    _ => "degraded",
+                };
+                let saved = self.db.interval(previous, ts, kind, latency, online);
+                if saved.is_err() {
                     tracing::warn!("Cannot record coverage");
                 }
-                if up && !online {
+                if down && self.outage.is_none() && self.last_confirmed_online {
                     self.outage = Some(ts);
                     let _ = self.db.outage(ts);
                 }
@@ -207,7 +224,15 @@ impl Guardian {
         } else {
             self.online_since = None;
         }
-        self.sample = Some((ts, online));
+        if online || down {
+            self.last_confirmed_online = online;
+        }
+        self.sample = Some((
+            ts,
+            state,
+            self.latency,
+            self.diagnostics["primary"] == "dns" && self.diagnostics["secondary"] == "dns",
+        ));
     }
     async fn cancel(&mut self) {
         #[cfg(windows)]
@@ -294,6 +319,9 @@ impl Guardian {
         let ts = now();
         match event {
             Event::Login(outcome, mode) => {
+                if !matches!(outcome, Outcome::Accepted) {
+                    self.automatic = None;
+                }
                 let decision = match outcome {
                     Outcome::Accepted => self.policy.accepted(ts),
                     Outcome::Invalid => self.policy.invalid(self.cfg.interval),
@@ -318,6 +346,16 @@ impl Guardian {
             }
             Event::Probe(p, mode) => {
                 self.last = Some(ts);
+                let verifying = self.network.is_some() && self.network == p.network_id;
+                if let Some(id) = self.automatic.take() {
+                    if verifying
+                        && mode == Mode::Guard
+                        && p.kind == Kind::Online
+                        && self.db.auto_verified(id, ts).is_err()
+                    {
+                        tracing::warn!("Cannot record verified recovery");
+                    }
+                }
                 if self.network.is_some() && p.network_id.is_some() && self.network != p.network_id
                 {
                     self.reset_coverage();
@@ -353,10 +391,14 @@ impl Guardian {
                 if self.active
                     && matches!(
                         state,
-                        State::Online | State::AuthRequired | State::NoNetwork
+                        State::Online
+                            | State::AuthRequired
+                            | State::NoNetwork
+                            | State::Degraded
+                            | State::DnsFailure
                     )
                 {
-                    self.sample(ts, state == State::Online);
+                    self.sample(ts, state);
                 } else {
                     self.reset_coverage();
                 }
@@ -425,6 +467,13 @@ impl Guardian {
                             self.schedule(Decision::Wait(State::Degraded, 30), mode);
                             self.detail = "Cannot persist authentication guard";
                             return;
+                        }
+                        if mode == Mode::Guard {
+                            self.automatic = self
+                                .db
+                                .auto_start(ts)
+                                .map_err(|_| tracing::warn!("Cannot record automatic attempt"))
+                                .ok();
                         }
                         self.set(
                             State::Authenticating,
@@ -579,7 +628,11 @@ impl Guardian {
                 };
                 return self
                     .db
-                    .stats(start, end)
+                    .stats_page(
+                        start,
+                        end,
+                        r["page"].as_u64().unwrap_or(0).min(10000) as usize,
+                    )
                     .map_err(|_| "Invalid range or history unavailable".into());
             }
             "logs" => {

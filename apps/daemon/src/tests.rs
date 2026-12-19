@@ -75,10 +75,10 @@ async fn cancellation_discards_pending_jobs() {
 #[test]
 fn recovery_and_suspend_gap() {
     let mut g = fixture();
-    g.sample(100, true);
-    g.sample(110, false);
-    g.sample(132, true);
-    g.sample(500, true);
+    g.sample(100, State::Online);
+    g.sample(110, State::NoNetwork);
+    g.sample(132, State::Online);
+    g.sample(500, State::Online);
     let s = g.db.stats(100, 500).unwrap();
     assert_eq!(s["outages"], 1);
     assert_eq!(s["avg_recovery_secs"], 22.0);
@@ -290,4 +290,61 @@ async fn long_dns_outage_rechecks_until_verified_offline() {
     g.event(event);
     assert_eq!(g.state, State::Authenticating);
     g.jobs.abort_all();
+}
+
+#[test]
+fn uncertain_probes_are_neither_outages_nor_gaps() {
+    let mut g = fixture();
+    for (ts, state) in [
+        (100, State::Online),
+        (160, State::DnsFailure),
+        (165, State::Degraded),
+        (180, State::Online),
+    ] {
+        g.sample(ts, state);
+    }
+    let s = g.db.stats(100, 180).unwrap();
+    assert_eq!(s["online_secs"], 60);
+    assert_eq!(s["uncertain_secs"], 20);
+    assert_eq!(s["unknown_secs"], 0);
+    assert_eq!(s["outages"], 0);
+    g.sample(190, State::Degraded);
+    g.sample(200, State::AuthRequired);
+    g.sample(215, State::Online);
+    let s = g.db.stats(180, 215).unwrap();
+    assert_eq!(s["outages"], 1);
+    assert_eq!(s["avg_recovery_secs"], 15.0);
+    assert_eq!(s["uncertain_secs"], 10);
+    g.sample(220, State::DnsFailure);
+    g.sample(900, State::Online);
+    assert_eq!(g.db.stats(220, 900).unwrap()["unknown_secs"], 680);
+}
+
+#[tokio::test]
+async fn automatic_success_requires_accepted_and_verified_on_same_network() {
+    for (mode, changed, success) in [
+        (Mode::Guard, false, 1),
+        (Mode::Guard, true, 0),
+        (Mode::Manual, false, 0),
+    ] {
+        let mut g = fixture();
+        g.active = true;
+        g.cfg.dorm_network = Some("f".repeat(64));
+        g.event(observation(Kind::AuthRequired, mode));
+        g.jobs.abort_all();
+        g.event(Event::Login(Outcome::Accepted, mode));
+        let mut check = observation(Kind::Online, mode);
+        if changed {
+            if let Event::Probe(p, _) = &mut check {
+                p.network_id = Some("d".repeat(64));
+            }
+        }
+        g.event(check);
+        let s = g.db.stats(now() - 60, now() + 1).unwrap();
+        assert_eq!(
+            s["quality"]["auto_attempts"],
+            u64::from(mode == Mode::Guard)
+        );
+        assert_eq!(s["quality"]["auto_successes"], success);
+    }
 }

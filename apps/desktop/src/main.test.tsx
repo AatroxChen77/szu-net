@@ -12,7 +12,7 @@ import { Account } from "./settings";
 import { About } from "./about";
 import type { Snapshot } from "./model";
 import { App } from "./main";
-import { localRange, notifyState, percentage } from "./model";
+import { localRange, notifyState, percentage, fraction } from "./model";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
@@ -311,4 +311,19 @@ it("honors disabled checks and never offers setup on portable copies", async () 
   fireEvent.click(screen.getByText("检查更新"));
   await screen.findByText(/发现新版 2.1.0/);
   expect(screen.queryByText("下载并安装")).toBeNull();
+});
+
+it("distinguishes inconclusive checks from unobserved time and avoids false perfect rounding", () => {
+  const sample = {
+    known_secs: 3600,
+    online_secs: 3600,
+    uncertain_secs: 1200,
+    outages: 0,
+    attempts: 0,
+  };
+  expect(percentage(sample)).toBe("75%");
+  expect(fraction(4800, 9600)).toBe("50%");
+  expect(percentage({ ...sample, uncertain_secs: 1 })).toBe(">99.9%");
+  expect(percentage({ ...sample, uncertain_secs: 0 })).toBe("100%");
+  expect(percentage({ ...sample, known_secs: 0, online_secs: 0 })).toBe("0%");
 });

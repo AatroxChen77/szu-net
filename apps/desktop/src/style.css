@@ -434,3 +434,40 @@ code {
     padding-block: 8px;
   }
 }
+
+.quality-strip {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 3px;
+}
+.quality-strip button {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  height: 46px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.quality-strip button[aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+.quality-strip button:hover {
+  opacity: 0.8;
+}
+.quality-strip span {
+  width: 100%;
+}
+.quality-event {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  display: grid;
+  gap: 6px;
+}
+.quality-event .row {
+  flex-wrap: wrap;
+}

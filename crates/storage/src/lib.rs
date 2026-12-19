@@ -1,4 +1,5 @@
 //! Bounded event history and sampled coverage. Time without observations stays unknown.
+mod quality;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -52,6 +53,12 @@ impl History {
         CREATE TABLE IF NOT EXISTS spans(
             start INTEGER NOT NULL, stop INTEGER NOT NULL, online INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS span_time ON spans(stop);
+        CREATE TABLE IF NOT EXISTS quality(start INTEGER NOT NULL,stop INTEGER NOT NULL,kind TEXT NOT NULL,ms INTEGER,version TEXT NOT NULL,recovered INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS quality_start ON quality(start);
+        CREATE TABLE IF NOT EXISTS auto_log(ts INTEGER NOT NULL,version TEXT NOT NULL,verified INTEGER);
+        CREATE INDEX IF NOT EXISTS auto_time ON auto_log(ts);
+        CREATE TABLE IF NOT EXISTS uncertain(start INTEGER NOT NULL,stop INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS uncertain_time ON uncertain(stop);
         CREATE TABLE IF NOT EXISTS incidents(
             ts INTEGER NOT NULL, recovered INTEGER);
         CREATE TABLE IF NOT EXISTS auth_guard(
@@ -108,6 +115,18 @@ impl History {
             [ts.saturating_sub(90 * 86400)],
         )?;
         tx.execute(
+            "DELETE FROM uncertain WHERE stop < ?",
+            [ts.saturating_sub(90 * 86400)],
+        )?;
+        tx.execute(
+            "DELETE FROM quality WHERE start < ?",
+            [ts.saturating_sub(90 * 86400)],
+        )?;
+        tx.execute(
+            "DELETE FROM auto_log WHERE ts < ?",
+            [ts.saturating_sub(90 * 86400)],
+        )?;
+        tx.execute(
             "DELETE FROM incidents WHERE ts < ?",
             [ts.saturating_sub(90 * 86400)],
         )?;
@@ -119,6 +138,17 @@ impl History {
             self.0.execute(
                 "INSERT INTO spans VALUES(?,?,?)",
                 params![i64::try_from(start)?, i64::try_from(stop)?, online],
+            )?;
+        }
+        Ok(())
+    }
+    // Keep inconclusive probes out of the legacy boolean spans table so
+    // older versions do not count them as confirmed outages after rollback.
+    pub fn uncertain(&self, start: u64, stop: u64) -> Result<()> {
+        if stop > start {
+            self.0.execute(
+                "INSERT INTO uncertain VALUES(?,?)",
+                params![i64::try_from(start)?, i64::try_from(stop)?],
             )?;
         }
         Ok(())
@@ -147,7 +177,7 @@ impl History {
     pub fn clear(&self) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
         tx.execute_batch(
-            "DELETE FROM events; DELETE FROM attempts; DELETE FROM spans; DELETE FROM incidents; DELETE FROM faults;",
+            "DELETE FROM quality; DELETE FROM auto_log; DELETE FROM events; DELETE FROM attempts; DELETE FROM spans; DELETE FROM uncertain; DELETE FROM incidents; DELETE FROM faults;",
         )?;
         tx.commit()?;
         Ok(())
@@ -167,6 +197,9 @@ impl History {
             .try_into()?)
     }
     pub fn stats(&self, from: u64, to: u64) -> Result<Value> {
+        self.stats_page(from, to, 0)
+    }
+    pub fn stats_page(&self, from: u64, to: u64, page: usize) -> Result<Value> {
         anyhow::ensure!(
             from <= to && to - from <= 90 * 86400 + 3600 && to < 253402300799,
             "Invalid date range"
@@ -174,6 +207,7 @@ impl History {
         let (from, to) = (i64::try_from(from)?, i64::try_from(to)?);
         let mut daily = vec![];
         let (mut online, mut known, mut outages, mut attempts) = (0i64, 0i64, 0i64, 0i64);
+        let mut uncertain = 0;
         let mut day = from;
         while day < to {
             let midnight: i64 = self.0.query_row(
@@ -183,10 +217,12 @@ impl History {
             )?;
             anyhow::ensure!(midnight > day, "Invalid calendar boundary");
             let end = to.min(midnight);
+            // Maximum configured probe interval (86400) plus daemon scheduling slack.
+            // Bound the indexed stop range instead of rescanning 90 days for every date.
             let (covered, up): (i64, i64) = self.0.query_row(
                 "SELECT coalesce(sum(min(stop,?2)-max(start,?1)),0),
                  coalesce(sum(online*(min(stop,?2)-max(start,?1))),0)
-                 FROM spans WHERE stop>?1 AND start<?2",
+                 FROM spans WHERE stop>?1 AND stop<=?2+86415 AND start<?2",
                 params![day, end],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
@@ -194,12 +230,16 @@ impl History {
                 "SELECT date(?1,'unixepoch','localtime'),(SELECT count(*) FROM incidents WHERE ts>=?1 AND ts<?2),
                  (SELECT count(*) FROM attempts WHERE ts>=?1 AND ts<?2)",
                 params![day,end],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            let unclear:i64=self.0.query_row(
+                "SELECT coalesce(sum(min(stop,?2)-max(start,?1)),0) FROM uncertain WHERE stop>?1 AND stop<=?2+86415 AND start<?2",
+                params![day,end],|r|r.get(0))?;
+            uncertain += unclear;
             known += covered;
             online += up;
             outages += n;
             attempts += m;
             daily.push(
-                json!({"day":label,"online_secs":up,"known_secs":covered,"outages":n,"attempts":m}),
+                json!({"start":day,"end":end,"day":label,"online_secs":up,"known_secs":covered,"uncertain_secs":unclear,"unknown_secs":(end-day-covered-unclear).max(0),"outages":n,"attempts":m}),
             );
             day = end;
         }
@@ -217,7 +257,7 @@ impl History {
             |r| r.get(0),
         )?;
         Ok(
-            json!({"faults":faults,"online_secs":online,"known_secs":known,"unknown_secs":(to-from-known).max(0),
+            json!({"quality":self.analyze(from,to,&mut daily,page)?,"faults":faults,"online_secs":online,"known_secs":known,"uncertain_secs":uncertain,"unknown_secs":(to-from-known-uncertain).max(0),
             "outages":outages,"attempts":attempts,"avg_recovery_secs":recovery,"daily":daily}),
         )
     }
@@ -249,6 +289,20 @@ mod tests {
         assert!(!dir.join("history-recovered.sqlite").exists());
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn uncertain_time_splits_at_local_midnight_and_clears() {
+        let db = History::open(Path::new(":memory:")).unwrap();
+        let day = db.range_start(1_800_000_000, 1).unwrap();
+        db.uncertain(day - 12, day + 10).unwrap();
+        let s = db.stats(day - 5, day + 20).unwrap();
+        assert_eq!(s["daily"][0]["uncertain_secs"], 5);
+        assert_eq!(s["daily"][1]["uncertain_secs"], 10);
+        assert_eq!(s["unknown_secs"], 10);
+        assert_eq!(s["known_secs"], 0);
+        assert_eq!(s["uncertain_secs"], 15);
+        db.clear().unwrap();
+        assert_eq!(db.stats(day - 5, day + 20).unwrap()["unknown_secs"], 25);
     }
     #[test]
     fn gaps_and_rollover() {

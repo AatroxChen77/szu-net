@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md) · [Python 1.x](README_v1.md) · [Linux services](packaging/linux/README.md) · [MIT](LICENSE)
 
-A desktop and headless network guardian for Shenzhen University. **2.0.0-beta.6** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
+A desktop and headless network guardian for Shenzhen University. **2.0.0-beta.7** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
 
 ![Guardian dashboard with synthetic data](assets/guardian-v2.png)
 
@@ -71,3 +71,7 @@ pnpm test
 ```
 
 See [desktop packaging](apps/desktop/README.md) and [CI](.github/workflows/guardian.yml). The workspace and desktop have separate lockfiles. The tagged workflow prepares a draft for review. Verify installer signatures, platform tests and the campus checklist before public release. For rollback, quit both v2 processes, disable v2 autostart, then launch your existing Python environment with its original configuration.
+
+### Connection statistics
+
+Coverage includes uncertain probes. Verified uptime divides online time by monitored time. Gaps, sleep and unobserved history are excluded. The timeline ends at the selected range boundary. Starting in beta.7, adjacent failures form incidents, automatic recovery requires acceptance and a successful first recheck on the same network, and online probe durations include DNS and session verification. JSON export includes all incident pages and Unix timestamps. It contains usage times but no account or network addresses.
