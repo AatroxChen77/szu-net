@@ -53,7 +53,7 @@ fn release_link(link: &str) -> Option<Version> {
 
 // GitHub's Atom feed contains previews and has no trustworthy stable-channel
 // flag. Read only direct entry links, never markup in a release description.
-fn preview(body: &[u8], current: &Version) -> Update {
+fn preview(body: &[u8], current: &Version) -> Result<Vec<Version>, String> {
     if current.pre.is_empty() {
         return Err(ERROR.into());
     }
@@ -107,7 +107,71 @@ fn preview(body: &[u8], current: &Version) -> Update {
     if depth != 0 || versions.is_empty() {
         return Err(ERROR.into());
     }
-    Ok(choose(versions.into_iter(), current))
+    versions.retain(|v| v.cmp_precedence(current).is_gt());
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    versions.dedup();
+    Ok(versions)
+}
+
+// Retry one transport failure on the public site. Never retry HTTP
+// denials, throttling responses, or REST requests in the same check.
+async fn web_request(
+    client: &Client,
+    method: reqwest::Method,
+    url: &str,
+) -> reqwest::Result<Response> {
+    let first = client
+        .request(method.clone(), url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await;
+    if first.is_err() {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        return client
+            .request(method, url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await;
+    }
+    first
+}
+
+// Releases.atom can expose a bare Git tag hours before the signed assets exist.
+// Probe only fixed repository paths. The actual installation still verifies bytes.
+async fn published(client: &Client, candidates: Vec<Version>, base: &str) -> Update {
+    let truncated = candidates.len() > 3;
+    for v in candidates.into_iter().take(3) {
+        let mut ready = true;
+        for suffix in [".sig", ""] {
+            let url =
+                format!("{base}/download/v{v}/SZU-Guardian-{v}-windows-x64-setup.exe{suffix}");
+            let res = web_request(client, reqwest::Method::HEAD, &url)
+                .await
+                .map_err(|_| ERROR)?;
+            if rate_limited(&res) {
+                return Err(LIMITED.into());
+            }
+            if res.status() == 404 {
+                ready = false;
+                break;
+            }
+            let asset = res
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("https://release-assets.githubusercontent.com/"));
+            if res.status() != 200 && !(res.status().is_redirection() && asset) {
+                return Err(ERROR.into());
+            }
+        }
+        if ready {
+            return Ok(Some(v.to_string()));
+        }
+    }
+    if truncated {
+        return Err(ERROR.into());
+    }
+    Ok(None)
 }
 
 fn stable(location: &str, current: &Version) -> Update {
@@ -169,13 +233,28 @@ static DISCOVERY: Mutex<Discovery> = Mutex::const_new(Discovery {
 
 impl Discovery {
     async fn lookup(&mut self, client: &Client, current: &Version, urls: [&str; 2]) -> Update {
+        self.lookup_with_assets(client, current, urls, RELEASES)
+            .await
+    }
+    async fn lookup_with_assets(
+        &mut self,
+        client: &Client,
+        current: &Version,
+        urls: [&str; 2],
+        base: &str,
+    ) -> Update {
         let mut limited = false;
         for (i, url) in urls.into_iter().enumerate() {
             if self.blocked[i].is_some_and(|until| until > Instant::now()) {
                 limited = true;
                 continue;
             }
-            let Ok(response) = client.get(url).send().await else {
+            let response = if i == 0 {
+                web_request(client, reqwest::Method::GET, url).await
+            } else {
+                client.get(url).send().await
+            };
+            let Ok(response) = response else {
                 continue;
             };
             if rate_limited(&response) {
@@ -204,7 +283,23 @@ impl Discovery {
                     continue;
                 };
                 if i == 0 {
-                    preview(&body, current)
+                    let Ok(candidates) = preview(&body, current) else {
+                        continue;
+                    };
+                    match tokio::time::timeout(
+                        Duration::from_secs(12),
+                        published(client, candidates, base),
+                    )
+                    .await
+                    {
+                        Ok(Err(e)) if e == LIMITED => {
+                            self.blocked[i] = Some(Instant::now() + Duration::from_secs(60));
+                            limited = true;
+                            continue;
+                        }
+                        Ok(result) => result,
+                        Err(_) => continue,
+                    }
                 } else {
                     let Ok(json) = serde_json::from_slice(&body) else {
                         continue;
@@ -283,8 +378,8 @@ mod tests {
             entry("v1.0.0")
         ));
         assert_eq!(
-            preview(body.as_bytes(), &current).unwrap().as_deref(),
-            Some("2.0.0-beta.10")
+            preview(body.as_bytes(), &current).unwrap()[0].to_string(),
+            "2.0.0-beta.10"
         );
         assert!(preview(body.as_bytes(), &Version::new(1, 0, 0)).is_err());
         assert!(stable(&format!("{RELEASES}/tag/v2.0.0-beta.10"), &current).is_err());
@@ -298,7 +393,7 @@ mod tests {
         assert_eq!(stable(RELEASES, &current), Ok(None));
         assert_eq!(
             preview(feed(&entry("v1.0.0")).as_bytes(), &current),
-            Ok(None)
+            Ok(vec![])
         );
     }
     #[test]
@@ -385,6 +480,38 @@ mod tests {
             .build()
             .unwrap()
     }
+    fn assets(statuses: Vec<u16>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for status in statuses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                assert!(buf[..n].starts_with(b"HEAD /download/v"));
+                write!(stream,"HTTP/1.1 {status} Status\r\nContent-Length: 0\r\nConnection: close\r\nLocation: https://release-assets.githubusercontent.com/example\r\n\r\n").unwrap();
+            }
+        });
+        url
+    }
+    #[tokio::test]
+    async fn skip_bare_tags_and_partial_uploads() {
+        let candidates = vec![Version::new(3, 0, 0), Version::new(2, 0, 0)];
+        for statuses in [vec![404, 302, 302], vec![302, 404, 302, 302]] {
+            assert_eq!(
+                published(&local(), candidates.clone(), &assets(statuses)).await,
+                Ok(Some("2.0.0".into()))
+            );
+        }
+        assert_eq!(
+            published(&local(), candidates.clone(), &assets(vec![404, 404])).await,
+            Ok(None)
+        );
+        assert!(published(&local(), candidates, &assets(vec![503]))
+            .await
+            .is_err());
+    }
     #[tokio::test]
     async fn rate_limited_rest_does_not_block_preview_or_retry_rest() {
         for status in ["403 Forbidden", "429 Too Many Requests"] {
@@ -399,7 +526,9 @@ mod tests {
             assert!(state.blocked[1].unwrap() > Instant::now() + Duration::from_secs(140));
             let ok = serve("200 OK", "", &feed(&entry("v2.0.0-beta.8")));
             assert_eq!(
-                state.lookup(&local(), &current, [&ok, &api]).await,
+                state
+                    .lookup_with_assets(&local(), &current, [&ok, &api], &assets(vec![302, 302]))
+                    .await,
                 Ok(Some("2.0.0-beta.8".into()))
             );
         }
