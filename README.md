@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md) · [Python 1.x](README_v1.md) · [Linux services](packaging/linux/README.md) · [MIT](LICENSE)
 
-A desktop and headless network guardian for Shenzhen University. **2.0.0-beta.7** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
+A desktop and headless network guardian for Shenzhen University. **2.0.0-beta.8** is a Windows-first preview. Campus validation and long-duration testing are pending. Treat dormitory support and other platforms as experimental.
 
 ![Guardian dashboard with synthetic data](assets/guardian-v2.png)
 
@@ -48,7 +48,11 @@ szu-net shutdown
 
 On Windows, Teaching and Auto modes check the school's HTTPS session status alongside the probes. An explicit offline response can initiate sign-in when the school's page confirms the discovered access point and the physical adapter's address. An active session suppresses redundant login even when connectivity checks fail. Teaching mode rechecks unknown redirects within one minute.
 
-Run Diagnostics to compare the default route and source-bound connectivity. Both paths filter 198.18.0.0/15 and ignore HTTP proxy settings. Remembering a verified teaching network restricts sign-in to the list of up to 32 network fingerprints. Clear the list to restore automatic discovery. Older versions ignore teaching-trust.json during rollback.
+Run Diagnostics to compare the default route and source-bound connectivity. Both paths ignore HTTP proxy settings. Physical probes filter 198.18.0.0/15 and, when a virtual default adapter has a nearby DNS server, suspect answers in its /16 outside the physical source /16. This is a heuristic, not a list of VPN vendors. Changing the default IPv4 source invalidates cached results.
+
+A physical 172.31/16 campus link can retry an anonymous HTTPS request at the fixed campus endpoint after DNS failure, timeout or transport failure. This preserves the original TLS name. Portal checks and sign-in reuse the selected addresses within the same inspection. The fallback never replays credentials. A backup response with the expected body can verify Internet reachability independently of campus status. Only a matching active campus session permits a last anonymous public probe over the default tunnel if both physical probes fail to resolve or connect. Diagnostics identify this path.
+
+The Windows desktop checks its daemon every five seconds with crash-loop backoff. Quitting both processes stops monitoring until the app starts again. Remembering a verified teaching network restricts sign-in to the list of up to 32 network fingerprints. Clear the list to restore automatic discovery. Older versions ignore teaching-trust.json during rollback.
 
 A private Srun IPv4 redirect with a matching client address is a hint only. If status is unavailable, the guardian verifies a reconstructed page on the fixed campus HTTPS origin before allowing a teaching login. It never follows the private redirect. IPv6 connectivity alone does not establish an IPv4 session.
 

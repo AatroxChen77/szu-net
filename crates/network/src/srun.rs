@@ -141,12 +141,12 @@ pub(super) async fn verify_on_route(
     limit: Duration,
     entry: Entry,
 ) -> Option<AccessPoint> {
-    let addresses = route.teaching_addresses(limit).await?;
-    let client = builder(route.ip, limit)
-        .resolve_to_addrs(TEACHING_HOST, &addresses)
-        .build()
-        .ok()?;
-    verify(&client, BASE, route.ip, entry).await
+    route
+        .campus_call(limit, |client| async move {
+            Some(verify(&client, BASE, route.ip, entry).await)
+        })
+        .await
+        .flatten()
 }
 #[cfg(test)]
 mod tests {

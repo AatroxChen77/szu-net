@@ -21,6 +21,8 @@ pub(super) struct TeachingLink {
     #[cfg(windows)]
     pub dns: Option<Ipv4Addr>,
     #[cfg(windows)]
+    pub pool: Option<Ipv4Addr>,
+    #[cfg(windows)]
     pub dorm_id: Option<String>,
     pub id: String,
 }
@@ -58,6 +60,8 @@ pub(super) async fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection
                     ip: link.ip,
                     interface: Some(link.index),
                     dns: link.dns,
+                    pool: link.pool,
+                    campus: Default::default(),
                     tunnel: true,
                     flags: std::sync::atomic::AtomicU8::new(0),
                 };

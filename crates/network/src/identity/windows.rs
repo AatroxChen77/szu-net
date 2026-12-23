@@ -84,6 +84,7 @@ pub(super) fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
         let mut current = first;
         let mut candidates = Vec::new();
         let mut default_virtual = false;
+        let mut pool = None;
         while let Some(adapter) = unsafe { current.as_ref() } {
             current = adapter.Next;
             if adapter.OperStatus != IfOperStatusUp {
@@ -105,6 +106,18 @@ pub(super) fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
                     while let Some(unicast) = unsafe { entry.as_ref() } {
                         if read_ipv4(&unicast.Address) == Some(default) {
                             default_virtual = true;
+                            // A nearby resolver on the virtual interface is evidence of a
+                            // synthetic address pool. The adapter itself may have only a /30.
+                            let mut ptr = adapter.FirstDnsServerAddress;
+                            while let Some(server) = unsafe { ptr.as_ref() } {
+                                if read_ipv4(&server.Address)
+                                    .is_some_and(|a| a.octets()[..3] == default.octets()[..3])
+                                {
+                                    pool = Some(default);
+                                    break;
+                                }
+                                ptr = server.Next;
+                            }
                             break;
                         }
                         entry = unicast.Next;
@@ -166,12 +179,16 @@ pub(super) fn teaching_link(default: Ipv4Addr) -> Option<TeachingSelection> {
                             ip,
                             index,
                             dns,
+                            pool: None,
                             dorm_id,
                             id: format!("{:x}", Sha256::digest(identity)),
                         },
                     ));
                 }
             }
+        }
+        for (_, link) in &mut candidates {
+            link.pool = pool;
         }
         return Some(TeachingSelection {
             link: choose_link(default, candidates.iter().cloned()).map(|(_, link)| link),

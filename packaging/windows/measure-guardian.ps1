@@ -51,6 +51,8 @@ do {
         physical = $value.diagnostics.physical -eq $true
         tunnel = $value.diagnostics.tunnel -eq $true
         campusFallback = $value.diagnostics.campus_fallback -eq $true
+        campusPath = if ($value.diagnostics.campus_path -cin 'resolved','virtual','dns','timeout','transport','unknown') { $value.diagnostics.campus_path }
+        viaTunnel = $value.diagnostics.via_tunnel -eq $true
         adapterDns = $value.diagnostics.adapter_dns -eq $true
         systemDns = $value.diagnostics.system_dns -eq $true
         fakeIp = $value.diagnostics.fake -eq $true

@@ -51,6 +51,12 @@ try {
     if (!$first.WaitForExit(5000)) { throw 'Test daemon did not exit' }
     $second = Wait-TestDaemon
     if ($first.Id -eq $second.Id) { throw 'Expected a new daemon' }
+    # A second unexpected exit exercises backoff with the WebView hidden.
+    if ($second.HasExited -or $second.Path -ne $daemon) { throw 'Unexpected replacement daemon' }
+    $second.Kill()
+    if (!$second.WaitForExit(5000)) { throw 'Replacement daemon did not exit' }
+    $third = Wait-TestDaemon
+    if ($second.Id -eq $third.Id) { throw 'Expected a second recovery' }
     1..25 | ForEach-Object {
         $status = & $cli status --json | ConvertFrom-Json
         if ($status.state -ne 'Paused' -or $status.last_check -or $status.active) {

@@ -16,6 +16,7 @@ use std::{
 
 #[derive(PartialEq, Eq, Clone)]
 struct Key {
+    pool: Option<Ipv4Addr>,
     host: String,
     port: u16,
     index: u32,
@@ -38,7 +39,7 @@ impl Cache {
             || addresses.is_empty()
             || addresses
                 .iter()
-                .any(|a| !matches!(a.ip(),std::net::IpAddr::V4(ip) if crate::usable(ip)))
+                .any(|a| !matches!(a.ip(),std::net::IpAddr::V4(ip) if crate::usable(ip) && !suspected(key.pool,key.source,ip)))
         {
             return;
         }
@@ -52,12 +53,20 @@ impl Cache {
         ));
     }
 }
+// Limit the heuristic to a nearby block of the *active* virtual resolver.
+// Never blacklist an entire public /8 or the physical campus subnet.
+pub(super) fn suspected(pool: Option<Ipv4Addr>, physical: Ipv4Addr, addr: Ipv4Addr) -> bool {
+    pool.is_some_and(|anchor| {
+        anchor.octets()[..2] == addr.octets()[..2] && physical.octets()[..2] != addr.octets()[..2]
+    })
+}
 static CACHE: Mutex<Cache> = Mutex::new(Cache(Vec::new()));
 
 // Only the two external connectivity probes use this cache. A successful
 // response can extend the idle deadline but never the DNS age limit.
 #[derive(Clone, PartialEq, Eq)]
 struct Endpoint {
+    pool: Option<Ipv4Addr>,
     tunnel: bool,
     index: u32,
     source: Ipv4Addr,
@@ -116,6 +125,7 @@ impl Recent {
 static RECENT: Mutex<Recent> = Mutex::new(Recent(Vec::new()));
 fn endpoint(route: &crate::Route, host: &str) -> Option<Endpoint> {
     Some(Endpoint {
+        pool: route.pool,
         tunnel: route.tunnel,
         index: route.interface?,
         source: route.ip,
@@ -142,6 +152,7 @@ pub(super) fn validated(route: &crate::Route, host: &str, addr: SocketAddr, reus
 #[test]
 fn validated_probe_survives_dns_outage_but_not_indefinitely() {
     let key = Endpoint {
+        pool: None,
         tunnel: true,
         index: 9,
         source: Ipv4Addr::new(10, 0, 0, 2),
@@ -171,6 +182,7 @@ fn recent_probe_is_short_lived_and_scoped_to_the_link() {
     let mut c = Recent::default();
     let now = Instant::now();
     let k = Endpoint {
+        pool: None,
         tunnel: true,
         index: 5,
         source: Ipv4Addr::new(10, 0, 0, 2),
@@ -233,8 +245,10 @@ pub(super) async fn lookup(
     index: u32,
     server: Option<Ipv4Addr>,
     source: Ipv4Addr,
+    pool: Option<Ipv4Addr>,
 ) -> Option<Vec<SocketAddr>> {
     let key = Key {
+        pool,
         host: host.clone(),
         port,
         index,
@@ -372,6 +386,7 @@ mod tests {
     fn cache_expires_and_never_reuses_fake_or_cross_link_answers() {
         let mut cache = Cache::default();
         let key = Key {
+            pool: None,
             host: "test".into(),
             port: 443,
             index: 3,
@@ -394,6 +409,29 @@ mod tests {
             .is_none());
         assert!(cache.get(&key, now + Duration::from_secs(3)).is_none());
     }
+    #[test]
+    fn a_vpn_switch_cannot_reuse_a_virtual_answer() {
+        let mut cache = Cache::default();
+        let key = Key {
+            host: "campus".into(),
+            index: 1,
+            server: None,
+            source: Ipv4Addr::new(172, 31, 1, 3),
+            port: 443,
+            pool: None,
+        };
+        let now = Instant::now();
+        let addr = "28.0.3.5:443".parse().unwrap();
+        cache.put(key.clone(), now, 60, &[addr]);
+        assert!(cache.get(&key, now).is_some());
+        let tunnel = Key {
+            pool: Some(Ipv4Addr::new(28, 0, 0, 1)),
+            ..key
+        };
+        assert!(cache.get(&tunnel, now).is_none());
+        cache.put(tunnel.clone(), now, 60, &[addr]);
+        assert!(cache.get(&tunnel, now).is_none());
+    }
     #[tokio::test]
     #[ignore = "requires a reachable IPv4 DNS server on the Windows physical adapter"]
     async fn live_adapter_dns() {
@@ -410,6 +448,7 @@ mod tests {
             link.index,
             link.dns,
             link.ip,
+            link.pool,
         )
         .await;
         assert!(results.is_some_and(|list| list

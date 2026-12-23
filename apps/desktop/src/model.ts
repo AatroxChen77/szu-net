@@ -11,6 +11,7 @@ export type Config = {
 export type Snapshot = {
   diagnostics?: Partial<
     Record<
+      | "via_tunnel"
       | "tunnel"
       | "physical"
       | "proxy"
@@ -26,6 +27,7 @@ export type Snapshot = {
     >
   > & {
     session?: string;
+    campus_path?: string;
     primary?: string;
     secondary?: string;
     retry?: string;
@@ -155,6 +157,24 @@ const translations: Record<string, string> = {
     "校园网会话与本机地址或区域不符，已阻止认证",
   "External DNS lookup failed but a recent address passed a live Internet check":
     "外网域名解析异常，已用近期地址实时验证外网可达",
+  "Virtual DNS answer filtered, campus HTTPS and Internet verified":
+    "已过滤虚拟地址，学校 HTTPS 会话和外网均正常",
+  "Campus connection timed out, fallback HTTPS and Internet verified":
+    "学校站点连接超时，已通过备用地址确认认证和外网正常",
+  "Campus connection failed, fallback HTTPS and Internet verified":
+    "学校站点连接失败，已通过备用地址确认认证和外网正常",
+  "Campus DNS unavailable, fallback HTTPS and Internet verified":
+    "学校域名解析失败，已通过备用地址确认认证和外网正常",
+  "Campus session and backup Internet response verified":
+    "教学区已认证，备用外网探测正常",
+  "Backup Internet response verified, campus session unknown":
+    "备用外网探测正常，校园网认证状态待确认",
+  "Virtual DNS answer filtered, campus session unavailable":
+    "已过滤虚拟地址，暂时无法核实校园网认证状态",
+  "Campus connection timed out": "学校站点连接超时",
+  "Campus connection failed": "学校站点连接失败",
+  "Campus session verified, Internet reachable via tunnel":
+    "教学区已认证，外网经 VPN 隧道可达",
   "Teaching session and Internet verified": "教学区已认证，互联网可达",
   "Campus session query limited; login paused":
     "学校限制了会话查询，暂停登录，两分钟后可重查",

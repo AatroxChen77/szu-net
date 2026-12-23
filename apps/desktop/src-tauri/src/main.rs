@@ -52,6 +52,7 @@ fn sanitized(s: &Value) -> Value {
         "fake",
         "adapter_dns",
         "campus_fallback",
+        "via_tunnel",
         "recent",
         "system_dns",
         "internet",
@@ -77,6 +78,12 @@ fn sanitized(s: &Value) -> Value {
         )
     ) {
         diagnostics["session"] = d["session"].clone();
+    }
+    if matches!(
+        d["campus_path"].as_str(),
+        Some("resolved" | "virtual" | "dns" | "timeout" | "transport" | "unknown")
+    ) {
+        diagnostics["campus_path"] = d["campus_path"].clone();
     }
     for key in ["primary", "secondary", "retry"] {
         if matches!(
@@ -404,12 +411,19 @@ mod tests {
     #[test]
     fn report_whitelists_metadata() {
         let value = super::sanitized(
-            &serde_json::json!({"diagnostics":{"fake":true,"primary":"dns","retry":"srun","secondary":"private","session":"private","secret":"private"},"username":"private","detail":"private","network_id":"private","state":"Online","config":{"dorm_network":"private"}}),
+            &serde_json::json!({"diagnostics":{"campus_path":"virtual","via_tunnel":true,"fake":true,"primary":"dns","retry":"srun","secondary":"private","session":"private","secret":"private"},"username":"private","detail":"private","network_id":"private","state":"Online","config":{"dorm_network":"private"}}),
         );
         assert_eq!(value["state"], "Online");
         assert_eq!(value["diagnostics"]["retry"], "srun");
         assert_eq!(value["diagnostics"]["primary"], "dns");
         assert_eq!(value["diagnostics"]["fake"], true);
+        assert_eq!(value["diagnostics"]["campus_path"], "virtual");
+        assert_eq!(value["diagnostics"]["via_tunnel"], true);
+        assert!(
+            super::sanitized(&serde_json::json!({"diagnostics":{"campus_path":"private"}}))
+                ["diagnostics"]["campus_path"]
+                .is_null()
+        );
         assert!(!value.to_string().contains("private"));
     }
 }

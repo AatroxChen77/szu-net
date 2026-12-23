@@ -342,6 +342,26 @@ export function Diagnostics(props: GuidedProps) {
     response: t("响应异常", "Unexpected response"),
     skipped: t("未执行或已取消", "Skipped or cancelled"),
   };
+  const paths: Record<string, string> = {
+    resolved: t("使用解析地址", "Resolved address"),
+    dns: t(
+      "域名解析失败，尝试校内备用地址",
+      "DNS failed, tried campus fallback",
+    ),
+    virtual: t(
+      "过滤虚拟地址后尝试校内备用地址",
+      "Virtual address filtered, tried campus fallback",
+    ),
+    timeout: t(
+      "连接超时后尝试校内备用地址",
+      "Connection timed out, tried campus fallback",
+    ),
+    transport: t(
+      "连接失败后尝试校内备用地址",
+      "Connection failed, tried campus fallback",
+    ),
+    unknown: t("未确认", "Unknown"),
+  };
   const sessions: Record<string, string> = {
     verified: t(
       "已核实认证入口和本机地址",
@@ -371,6 +391,10 @@ export function Diagnostics(props: GuidedProps) {
       {[
         [t("学校认证会话", "Campus session"), sessions[d?.session ?? ""]],
         [
+          t("学校站点连接方式", "Campus connection"),
+          paths[d?.campus_path ?? ""],
+        ],
+        [
           t("已尝试学校 HTTPS 备用地址", "Campus HTTPS fallback attempted"),
           flag(d?.campus_fallback),
         ],
@@ -379,7 +403,14 @@ export function Diagnostics(props: GuidedProps) {
           flag(d?.default_route),
         ],
         [t("已绑定物理网卡", "Physical adapter selected"), flag(d?.physical)],
-        [t("守护直连外网可达", "Direct Internet reachable"), flag(d?.internet)],
+        [
+          t("守护直连外网可达", "Direct Internet reachable"),
+          flag(d?.via_tunnel ? false : d?.internet),
+        ],
+        [
+          t("通过隧道验证外网", "Internet verified via tunnel"),
+          flag(d?.via_tunnel),
+        ],
         [t("主探测", "Primary probe"), results[d?.primary ?? ""]],
         [t("备用探测", "Backup probe"), results[d?.secondary ?? ""]],
         [t("外网重试", "Internet retry"), results[d?.retry ?? ""]],

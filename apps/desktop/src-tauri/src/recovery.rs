@@ -83,7 +83,9 @@ pub async fn shutdown() -> Result<Value, String> {
 #[cfg(windows)]
 pub async fn supervise() {
     loop {
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        // Detect a dead daemon even while the WebView is hidden. reserve()
+        // still bounds crash loops and disallows relaunch during quit/update.
+        tokio::time::sleep(Duration::from_secs(5)).await;
         let _ = status().await;
     }
 }
@@ -91,6 +93,21 @@ pub async fn supervise() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stable_run_resets_backoff_and_quitting_wins() {
+        let mut r = Recovery {
+            launches: 0,
+            last: None,
+            quitting: false,
+        };
+        let start = Instant::now();
+        for at in [0, 5, 20, 80, 381, 386] {
+            assert!(r.reserve(start + Duration::from_secs(at)));
+        }
+        r.quitting = true;
+        assert!(!r.reserve(start + Duration::from_secs(1000)));
+    }
+
     #[test]
     fn crash_loop_and_exit() {
         let mut r = Recovery {

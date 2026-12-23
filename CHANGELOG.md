@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0-beta.8
+
+- Detect virtual DNS answers using the active Windows tunnel and invalidate cached results when the default IPv4 source changes.
+- Retry anonymous campus HTTPS on connection failures and reuse the verified path for portal discovery and login. Separate physical, backup and tunnel observations in diagnostics.
+- Check daemon health every five seconds and exercise repeated crash recovery in Windows installer tests.
+
 ## 2.0.0-beta.7
 
 - Separate coverage, verified uptime, inconclusive checks and confirmed loss. Show a 24-hour timeline, daily durations and the longest online streak.
