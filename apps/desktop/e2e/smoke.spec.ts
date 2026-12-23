@@ -66,7 +66,7 @@ for (const [width, height] of [
                     latency: { mean: 184, p95: 352, count: 54 },
                     versions: [
                       {
-                        version: "2.0.0-beta.8",
+                        version: "2.0.0-beta.9",
                         monitored: 150,
                         online: 90,
                         latency: { p95: 352 },
@@ -82,7 +82,7 @@ for (const [width, height] of [
                         end: 1767255900,
                         recovered: true,
                         causes: ["dns", "portal"],
-                        version: "2.0.0-beta.8",
+                        version: "2.0.0-beta.9",
                       },
                     ],
                   },

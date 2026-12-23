@@ -231,6 +231,25 @@ it("checks releases only on request and distinguishes a failed check", async () 
   fireEvent.click(screen.getByText("检查更新"));
   await screen.findByText(/发现新版 2.1.0/);
 });
+it("explains shared rate limits during discovery and before an upgrade", async () => {
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "installation") return { installed: true };
+    if (cmd === "check_updates") throw "Update rate limited";
+  });
+  render(<About version="2.0.0" t={(zh) => zh} />);
+  fireEvent.click(screen.getByText("检查更新"));
+  await screen.findByText(/共享出口/);
+  expect(screen.queryByText(/未发现更新/)).toBeNull();
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "check_updates") return "2.1.0";
+    if (cmd === "install_release") throw "Update rate limited";
+  });
+  fireEvent.click(screen.getByText("检查更新"));
+  fireEvent.click(await screen.findByText("下载并安装"));
+  fireEvent.click(screen.getByText("确认"));
+  await screen.findByText(/共享出口/);
+});
+
 it("never launches an update or a rollback without confirming the selected version", async () => {
   vi.mocked(invoke).mockImplementation(async (cmd) => {
     if (cmd === "installation") return { installed: true, previous: "2.0.0" };

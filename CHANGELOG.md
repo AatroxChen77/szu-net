@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-beta.9
+
+- Discover previews from the public release feed and stable versions from the latest release redirect. Fall back to the REST API with per-source rate-limit cooldowns.
+- Reuse a recently checked target for five minutes and distinguish rate limits from network and package errors. Keep signed installer and rollback checks.
+
 ## 2.0.0-beta.8
 
 - Detect virtual DNS answers using the active Windows tunnel and invalidate cached results when the default IPv4 source changes.

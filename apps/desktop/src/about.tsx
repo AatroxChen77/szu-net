@@ -21,8 +21,16 @@ export function About({
   block?: (v: boolean) => void;
   busy?: boolean;
 }) {
-  const [check, setCheck] = useState<"idle" | "checking" | "failed" | "done">(
-    "idle",
+  const [check, setCheck] = useState<
+    "idle" | "checking" | "failed" | "limited" | "done"
+  >("idle");
+  const limited = t(
+    "GitHub 暂时限制了请求，VPN 共享出口可能已用完额度。请稍后再试，无需登录或关闭 VPN。",
+    "GitHub temporarily limited requests. A shared VPN address may have reached its quota. Try again later. No sign-in or VPN changes are needed.",
+  );
+  const unreachable = t(
+    "无法获取版本列表，请检查 GitHub 连接后重试。",
+    "Could not reach GitHub releases. Check your connection and retry.",
   );
   const [latest, setLatest] = useState<string | null>(null);
   const [installation, info] = useState<{
@@ -78,31 +86,37 @@ export function About({
     try {
       await invoke("install_release", selection);
     } catch (e) {
+      const errors: Record<string, string> = {
+        "Update rate limited": limited,
+        "Update check failed": unreachable,
+        "Package unavailable": t(
+          "无法下载安装包或签名，请检查 GitHub 下载连接后重试。",
+          "Cannot download setup or its signature. Check GitHub downloads and retry.",
+        ),
+        "Release changed": t(
+          "发行版本已变化，请在「关于」重新检查更新。",
+          "Release changed. Check again in About.",
+        ),
+        "No signed rollback package": t(
+          "无法取得已签名的当前版本，已取消升级以保留回滚能力。",
+          "No signed rollback copy available. Upgrade cancelled.",
+        ),
+        "Invalid update signature": t(
+          "安装包签名无效，已阻止安装。",
+          "Invalid signature. Installation blocked.",
+        ),
+        "Cannot store update": t(
+          "无法读写更新缓存，请检查磁盘空间和权限。",
+          "Check update cache permissions and disk space.",
+        ),
+      };
       report(
-        e === "Release changed"
-          ? t(
-              "发行版本已变化，请在「关于」重新检查更新。",
-              "Release changed. Check again in About.",
-            )
-          : e === "No signed rollback package"
-            ? t(
-                "无法取得已签名的当前版本，已取消升级以保留回滚能力。",
-                "No signed rollback copy available. Upgrade cancelled.",
-              )
-            : e === "Invalid update signature"
-              ? t(
-                  "安装包签名无效，已阻止安装。",
-                  "Invalid signature. Installation blocked.",
-                )
-              : e === "Cannot store update"
-                ? t(
-                    "无法读写更新缓存，请检查磁盘空间和权限。",
-                    "Check update cache permissions and disk space.",
-                  )
-                : t(
-                    "安装未能启动。请检查连接、发行版和签名文件后重试。",
-                    "Could not launch setup. Check the connection, release and signature files.",
-                  ),
+        typeof e === "string" && Object.prototype.hasOwnProperty.call(errors, e)
+          ? errors[e]
+          : t(
+              "安装未能启动。请检查连接、发行版和签名文件后重试。",
+              "Could not launch setup. Check the connection, release and signature files.",
+            ),
       );
     } finally {
       setInstalling(false);
@@ -125,8 +139,9 @@ export function About({
       localStorage.setItem("newRelease", next ?? "");
       setLatest(next);
       setCheck("done");
-    } catch {
-      if (!background && id === generation.current) setCheck("failed");
+    } catch (e) {
+      if (!background && id === generation.current)
+        setCheck(e === "Update rate limited" ? "limited" : "failed");
     }
   }
   const progress = installing && (
@@ -200,9 +215,18 @@ export function About({
           </p>
         )}
         <p>
+          {version.includes("-")
+            ? t(
+                "检查 GitHub 公开发行版，包含预览版。",
+                "Checks public GitHub releases, including previews.",
+              )
+            : t(
+                "只检查 GitHub 公开正式版。",
+                "Checks public stable releases only.",
+              )}{" "}
           {t(
-            "查询 GitHub 公开发行版，含预览版。不会发送账号或日志。安装前需确认并校验签名。",
-            "Checks public GitHub releases, including previews. No account or logs are sent. Installation requires confirmation and a verified signature.",
+            "无需登录，不发送账号或日志。安装前需确认并校验签名。",
+            "No sign-in, account data or logs required. Installation requires confirmation and a verified signature.",
           )}
         </p>
         <Toggle
@@ -227,14 +251,8 @@ export function About({
             ? t("正在检查…", "Checking…")
             : t("检查更新", "Check for updates")}
         </button>
-        {check === "failed" && (
-          <p role="alert">
-            {t(
-              "无法获取版本列表，请检查 GitHub 连接后重试。",
-              "Could not reach GitHub releases. Check your connection and retry.",
-            )}
-          </p>
-        )}
+        {check === "failed" && <p role="alert">{unreachable}</p>}
+        {check === "limited" && <p role="alert">{limited}</p>}
         {check === "done" && (
           <p role="status">
             {latest

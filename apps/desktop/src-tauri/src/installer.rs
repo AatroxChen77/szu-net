@@ -68,6 +68,9 @@ pub fn installation(app: AppHandle) -> Value {
 }
 async fn get(client: &reqwest::Client, url: String, limit: u64) -> Result<Vec<u8>, String> {
     let mut res = client.get(url).send().await.map_err(|_| NETWORK)?;
+    if crate::updates::rate_limited(&res) {
+        return Err("Update rate limited".into());
+    }
     if !res.status().is_success() || res.content_length().is_some_and(|n| n > limit) {
         return Err(NETWORK.into());
     }
@@ -137,14 +140,17 @@ pub async fn install_release(app: AppHandle, target: String, revert: bool) -> Re
         }
         cached(&dir, &v)?
     } else {
-        if !v.cmp_precedence(&current).is_gt()
-            || crate::updates::check_updates().await?.as_deref() != Some(target.as_str())
-        {
+        if !v.cmp_precedence(&current).is_gt() {
             return Err("Release changed".into());
         }
-        fetch(&dir, &current)
-            .await
-            .map_err(|_| "No signed rollback package")?;
+        crate::updates::confirm(&target).await?;
+        fetch(&dir, &current).await.map_err(|e| {
+            if e == "Update rate limited" {
+                e
+            } else {
+                "No signed rollback package".to_string()
+            }
+        })?;
         let data = fetch(&dir, &v).await?;
         save(&dir, "previous", CURRENT.as_bytes())?;
         data
@@ -226,6 +232,18 @@ mod tests {
         save(p, "previous", b"99.0.0").unwrap();
         save(p, &asset(&Version::new(99, 0, 0)), b"fake").unwrap();
         assert!(rollback(p).is_none());
+    }
+    #[tokio::test]
+    #[ignore = "downloads public release assets into a temporary directory without executing them"]
+    async fn live_anonymous_download_and_rollback_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        for tag in ["2.0.0-beta.7", "2.0.0-beta.8"] {
+            let v = Version::parse(tag).unwrap();
+            let bytes = fetch(dir.path(), &v).await.unwrap();
+            assert!(bytes.starts_with(b"MZ"));
+            assert_eq!(cached(dir.path(), &v).unwrap(), bytes);
+            eprintln!("Verified anonymous download and cache for {tag}");
+        }
     }
     #[test]
     #[ignore = "requires a local signed distribution"]
