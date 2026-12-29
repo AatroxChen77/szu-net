@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0-beta.11
+
+- Refresh all six desktop pages with light and dark themes, visual status indicators and clearer diagnostic guidance.
+- Show verified uptime, monitoring coverage and outages together. Mark short interruptions on the hourly timeline.
+- Group activity by date and add search. Preview themes in Settings and show both component versions in About.
+
 ## 2.0.0-beta.10
 
 - On Windows the CLI watches the desktop for unexpected nonzero exits. Recovery is bounded and stops for explicit quits, upgrades and rollbacks. A local rotating lifecycle log records exit evidence.

@@ -1,18 +1,28 @@
 import { useState, type ReactNode } from "react";
 
 import {
+  Search,
+  Check,
   Activity,
   ArrowRight,
   Clock3,
   Globe,
+  Download,
+  ScanLine,
+  Server,
+  ChevronDown,
+  CircleCheck,
+  CircleAlert,
   KeyRound,
   Pause,
   Play,
   RefreshCw,
   Timer,
   Trash2,
-  Wifi,
-  WifiOff,
+  ShieldCheck,
+  Cable,
+  Route,
+  ShieldQuestion,
 } from "lucide-react";
 import {
   duration,
@@ -25,6 +35,7 @@ import {
   type T,
   type Request,
 } from "./model";
+import { Campus } from "./campus";
 import { Confirm } from "./settings";
 
 type Props = {
@@ -156,73 +167,97 @@ export function Overview(props: GuidedProps) {
     cooldown = s.state === "Backoff" && s.auth_retry_at;
   return (
     <>
-      <section className="hero">
-        <div className="aura" aria-hidden>
-          {online ? <Wifi /> : paused ? <Pause /> : <WifiOff />}
+      <section className="connection">
+        <div
+          className="hero"
+          data-tone={
+            online
+              ? "online"
+              : paused
+                ? "idle"
+                : locked || s.state === "NoNetwork"
+                  ? "error"
+                  : "waiting"
+          }
+        >
+          <Campus />
+          <div className="hero-copy">
+            <div className="zone">
+              <span className={"dot " + s.state} />
+              {t(...pair(zones, s.zone))} ·{" "}
+              {s.active
+                ? t("守护中", "Guard active")
+                : t("手动模式", "Manual mode")}
+            </div>
+            <h2 aria-live="polite">{t(...pair(states, s.state))}</h2>
+            {(locked || cooldown) && (
+              <p role="status" className="relative mb-2 text-sm">
+                {locked
+                  ? t(
+                      "请在设置中更新账号或密码后再认证。",
+                      "Update your account or password in Settings.",
+                    )
+                  : t("最早可再次认证", "Next sign-in allowed at") +
+                    " " +
+                    time(s.auth_retry_at ?? null, true)}
+              </p>
+            )}
+            <div className="actions">
+              <button disabled={busy} onClick={() => run({ op: "check" })}>
+                <RefreshCw />
+                {t("立即检测", "Check")}
+              </button>
+              <button
+                disabled={busy || !s.configured || locked || !!cooldown}
+                onClick={() => run({ op: "login" })}
+              >
+                <KeyRound />
+                {t("立即认证", "Sign in")}
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => run({ op: paused ? "resume" : "pause" })}
+              >
+                {paused ? <Play /> : <Pause />}
+                {paused ? t("恢复", "Resume") : t("暂停", "Pause")}
+              </button>
+            </div>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <span className={"dot " + s.state} />
-          {t(...pair(zones, s.zone))} ·{" "}
-          {s.active
-            ? t("守护中", "Guard active")
-            : t("手动模式", "Manual mode")}
-        </div>
-        <h2 aria-live="polite">{t(...pair(states, s.state))}</h2>
-        {(locked || cooldown) && (
-          <p role="status" className="relative mb-2 text-sm">
-            {locked
-              ? t(
-                  "请在设置中更新账号或密码后再认证。",
-                  "Update your account or password in Settings.",
-                )
-              : t("最早可再次认证", "Next sign-in allowed at") +
-                " " +
-                time(s.auth_retry_at ?? null, true)}
-          </p>
+        {s.diagnostics && (
+          <div className="link-details">
+            <span>
+              {s.diagnostics.session === "online" ? (
+                <ShieldCheck />
+              ) : (
+                <ShieldQuestion />
+              )}
+              {t("校园认证", "Session")}
+              {s.diagnostics.session === "online" ? (
+                <span className="sr-only">{t("通过", "Active")}</span>
+              ) : s.diagnostics.session === "offline" ? (
+                t("需登录", "Sign-in needed")
+              ) : (
+                t("未确认", "Unknown")
+              )}
+            </span>
+            <span>
+              <Cable />
+              {s.diagnostics.physical
+                ? t("物理网卡直连", "Physical adapter")
+                : t("系统路由", "System route")}
+            </span>
+            {s.diagnostics.tunnel && (
+              <span>
+                <Route />
+                {t("虚拟默认路由", "Virtual default route")}
+              </span>
+            )}
+          </div>
         )}
-        <div className="flex gap-2 flex-wrap relative">
-          <button disabled={busy} onClick={() => run({ op: "check" })}>
-            <RefreshCw />
-            {t("立即检测", "Check")}
-          </button>
-          <button
-            disabled={busy || !s.configured || locked || !!cooldown}
-            onClick={() => run({ op: "login" })}
-          >
-            <KeyRound />
-            {t("立即认证", "Sign in")}
-          </button>
-          <button
-            disabled={busy}
-            onClick={() => run({ op: paused ? "resume" : "pause" })}
-          >
-            {paused ? <Play /> : <Pause />}
-            {paused ? t("恢复", "Resume") : t("暂停", "Pause")}
-          </button>
-        </div>
       </section>
       <Guidance {...props} />
-      {s.diagnostics && (
-        <div className="card flex flex-wrap items-center justify-between gap-2 text-sm">
-          <span>
-            {t("校园认证", "Session")} ·{" "}
-            {s.diagnostics.session === "online"
-              ? t("已确认", "Active")
-              : s.diagnostics.session === "offline"
-                ? t("需登录", "Sign-in needed")
-                : t("未确认", "Unknown")}
-          </span>
-          <span>
-            {s.diagnostics.physical
-              ? t("物理网卡直连", "Physical adapter")
-              : t("系统路由", "System route")}
-          </span>
-          {s.diagnostics.tunnel && (
-            <span>{t("虚拟默认路由", "Virtual default route")}</span>
-          )}
-        </div>
-      )}
-      <div className="grid grid-cols-3 gap-3">
+      <div className="readings">
         <Metric
           icon={<Clock3 />}
           label={t("本次在线", "Session")}
@@ -258,10 +293,25 @@ export function History({
   busy,
 }: Omit<Props, "s"> & { entries: Entry[] | null; more?: () => void }) {
   const [clear, setClear] = useState(false),
-    [filter, setFilter] = useState("");
-  const data = entries?.filter((e) => !filter || e.state === filter);
+    [filter, setFilter] = useState(""),
+    [query, search] = useState("");
+  const data = entries?.filter(
+    (e) =>
+      (!filter || e.state === filter) &&
+      (!query.trim() ||
+        [t(...pair(states, e.state)), translate(t, e.detail), time(e.ts, true)]
+          .join(" ")
+          .toLowerCase()
+          .includes(query.trim().toLowerCase())),
+  );
+  const date = (ts: number) =>
+    new Date(ts * 1000).toLocaleDateString(t("zh-CN", "en-US"), {
+      month: "short",
+      day: "numeric",
+      weekday: "short",
+    });
   return (
-    <section className="card">
+    <section className={more ? "card activity" : "card activity journal"}>
       <div className="row">
         <h2>
           {more
@@ -273,7 +323,17 @@ export function History({
             {t("查看全部", "View all")} <ArrowRight />
           </button>
         ) : (
-          <div className="flex gap-2">
+          <div className="log-tools">
+            <label>
+              <Search />
+              <input
+                type="search"
+                aria-label={t("搜索记录", "Search events")}
+                placeholder={t("搜索记录", "Search events")}
+                value={query}
+                onChange={(e) => search(e.target.value)}
+              />
+            </label>
             <select
               aria-label={t("筛选状态", "Filter by state")}
               value={filter}
@@ -286,9 +346,13 @@ export function History({
                 </option>
               ))}
             </select>
-            <button disabled={busy} onClick={() => setClear(true)}>
+            <button
+              title={t("清空全部记录", "Clear all events")}
+              disabled={busy}
+              onClick={() => setClear(true)}
+            >
               <Trash2 />
-              {t("清空", "Clear")}
+              <span className="sr-only">{t("清空", "Clear")}</span>
             </button>
           </div>
         )}
@@ -300,14 +364,58 @@ export function History({
             : t("读取中…", "Loading…")}
         </p>
       )}
-      {data?.map((e, i) => (
-        <div className="event" key={i}>
-          <span className={"dot " + e.state} />
-          <b>{t(...pair(states, e.state))}</b>
-          <span>{translate(t, e.detail)}</span>
-          <time>{time(e.ts, !more)}</time>
-        </div>
-      ))}
+      {!more &&
+        data?.map((e, i) => {
+          const normal = e.state === "Online",
+            progress = [
+              "Checking",
+              "Initializing",
+              "Verifying",
+              "Authenticating",
+            ].includes(e.state);
+          const Icon = normal
+            ? CircleCheck
+            : progress
+              ? RefreshCw
+              : e.state === "Paused"
+                ? Pause
+                : CircleAlert;
+          return (
+            <div key={i}>
+              {(!i || date(data[i - 1].ts) !== date(e.ts)) && (
+                <h3>{date(e.ts)}</h3>
+              )}
+              <div
+                className="log-line"
+                data-tone={
+                  normal
+                    ? "ok"
+                    : progress || e.state === "Paused"
+                      ? "neutral"
+                      : "warn"
+                }
+              >
+                <time dateTime={new Date(e.ts * 1000).toISOString()}>
+                  {time(e.ts)}
+                </time>
+                <span className="log-icon">
+                  <Icon />
+                </span>
+                <b>{t(...pair(states, e.state))}</b>
+                <p>{translate(t, e.detail)}</p>
+              </div>
+            </div>
+          );
+        })}
+      {more &&
+        data?.map((e, i) => (
+          <div className="event" key={i}>
+            <span className={"dot " + e.state} />
+            <b>{t(...pair(states, e.state))}</b>
+            <span>{translate(t, e.detail)}</span>
+            <time>{time(e.ts, !more)}</time>
+          </div>
+        ))}
       <Confirm
         t={t}
         show={clear}
@@ -340,7 +448,7 @@ export function Diagnostics(props: GuidedProps) {
     portal: t("校园网登录页", "Campus portal"),
     redirect: t("未知跳转", "Unknown redirect"),
     response: t("响应异常", "Unexpected response"),
-    skipped: t("未执行或已取消", "Skipped or cancelled"),
+    skipped: t("跳过或取消", "Skipped or cancelled"),
   };
   const paths: Record<string, string> = {
     resolved: t("使用解析地址", "Resolved address"),
@@ -381,28 +489,102 @@ export function Diagnostics(props: GuidedProps) {
     s.network_id &&
     ["online", "offline"].includes(d?.session ?? "");
   const count = s.trusted_count ?? 0;
-  return (
-    <section className="card stack">
-      <h2>
-        <Globe />
-        {t("连接诊断", "Connectivity")}
-      </h2>
-      <Guidance {...props} />
-      {[
-        [t("学校认证会话", "Campus session"), sessions[d?.session ?? ""]],
+  const checking = s.state === "Checking";
+  const unknown = t("未确认", "Unknown");
+  const dns = [
+    d?.adapter_dns && t("网卡", "Adapter"),
+    d?.system_dns && t("系统", "System"),
+  ]
+    .filter(Boolean)
+    .join(" + ");
+  const dnsIssue =
+    s.state === "DnsFailure" ||
+    d?.primary === "dns" ||
+    d?.secondary === "dns" ||
+    d?.retry === "dns" ||
+    d?.campus_path === "dns";
+  const probes = [
+    [t("主探测", "Primary probe"), d?.primary],
+    [t("备用探测", "Backup probe"), d?.secondary],
+    [t("外网重试", "Internet retry"), d?.retry],
+  ] as const;
+  const links = [
+    {
+      icon: ShieldCheck,
+      label: t("校园认证", "Campus session"),
+      value: sessions[d?.session ?? ""] ?? unknown,
+      tone:
+        d?.session === "online"
+          ? "ok"
+          : !d?.session || ["unknown", "skipped"].includes(d.session)
+            ? "neutral"
+            : "warn",
+    },
+    {
+      icon: Server,
+      label: t("DNS 解析", "DNS lookup"),
+      hint: dns,
+      value:
+        s.state === "DnsFailure"
+          ? t("解析失败", "Failed")
+          : dnsIssue
+            ? t("部分失败", "Partial failure")
+            : dns
+              ? t("已解析", "Resolved")
+              : unknown,
+      tone: dnsIssue ? "warn" : dns ? "ok" : "neutral",
+    },
+    {
+      icon: Globe,
+      label: t("外网连接", "Internet"),
+      hint: d?.via_tunnel ? t("隧道", "Tunnel") : null,
+      value: d?.via_tunnel
+        ? t("隧道可达", "Via tunnel")
+        : d?.internet == null
+          ? unknown
+          : d.internet
+            ? t("可达", "Reachable")
+            : t("未通过", "Not verified"),
+      tone:
+        d?.via_tunnel || d?.internet
+          ? "ok"
+          : d?.internet == null
+            ? "neutral"
+            : "warn",
+    },
+  ];
+  const groups = [
+    {
+      title: t("校园网络", "Campus network"),
+      icon: ShieldCheck,
+      rows: [
+        [t("网络区域", "Zone"), t(...pair(zones, s.zone))],
         [
           t("学校站点连接方式", "Campus connection"),
           paths[d?.campus_path ?? ""],
         ],
         [
-          t("已尝试学校 HTTPS 备用地址", "Campus HTTPS fallback attempted"),
+          t("尝试学校 HTTPS 备用地址", "Campus HTTPS fallback attempted"),
           flag(d?.campus_fallback),
         ],
+        [t("检测到网络标识", "Network identified"), flag(!!s.network_id)],
+        [
+          t("账号配置", "Account"),
+          s.configured ? t("已配置", "Ready") : t("待配置", "Not set"),
+        ],
+      ],
+    },
+    {
+      title: t("路由与代理", "Routing and proxy"),
+      icon: Route,
+      rows: [
+        [t("绑定物理网卡", "Physical adapter selected"), flag(d?.physical)],
+        [t("虚拟网卡为默认路由", "Virtual default route"), flag(d?.tunnel)],
+        [t("Windows 手动代理", "Windows manual proxy"), flag(d?.proxy)],
         [
           t("默认路由外网可达", "Default route reachable"),
           flag(d?.default_route),
         ],
-        [t("已绑定物理网卡", "Physical adapter selected"), flag(d?.physical)],
         [
           t("守护直连外网可达", "Direct Internet reachable"),
           flag(d?.via_tunnel ? false : d?.internet),
@@ -411,97 +593,175 @@ export function Diagnostics(props: GuidedProps) {
           t("通过隧道验证外网", "Internet verified via tunnel"),
           flag(d?.via_tunnel),
         ],
-        [t("主探测", "Primary probe"), results[d?.primary ?? ""]],
-        [t("备用探测", "Backup probe"), results[d?.secondary ?? ""]],
-        [t("外网重试", "Internet retry"), results[d?.retry ?? ""]],
-        [t("虚拟网卡为默认路由", "Virtual default route"), flag(d?.tunnel)],
-        [t("Windows 手动代理", "Windows manual proxy"), flag(d?.proxy)],
+      ],
+    },
+    {
+      title: t("DNS 解析详情", "DNS details"),
+      icon: Server,
+      rows: [
+        [t("DNS 解析来源", "DNS source"), dns],
         [
-          t("DNS 解析来源", "DNS source"),
-          [
-            d?.recent
-              ? t(
-                  "DNS 失败，已尝试近期地址",
-                  "DNS failed, tried recent address",
-                )
-              : "",
-            d?.adapter_dns ? t("网卡", "Adapter") : "",
-            d?.system_dns ? t("系统", "System") : "",
-            d?.fake ? t("已过滤 Fake-IP", "Fake-IP filtered") : "",
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        ],
-        [t("检测状态", "State"), t(...pair(states, s.state))],
-        [t("检测详情", "Details"), translate(t, s.detail)],
-        [t("上次检测", "Last check"), time(s.last_check, true)],
-        [t("网络区域", "Zone"), t(...pair(zones, s.zone))],
-        [
-          t("检测到网络标识", "Network identified"),
-          s.network_id ? t("是", "Yes") : t("否", "No"),
+          t("近期地址", "Recent address"),
+          d?.recent
+            ? t("尝试近期地址", "Recent address tried")
+            : flag(d?.recent),
         ],
         [
-          t("账号配置", "Account"),
-          s.configured ? t("已配置", "Ready") : t("待配置", "Not set"),
+          t("虚拟地址", "Virtual addresses"),
+          d?.fake ? t("过滤 Fake-IP", "Fake-IP filtered") : flag(d?.fake),
         ],
-      ].map(([key, v]) => (
-        <div key={key} className="row">
-          {key}
-          <p>{v || "—"}</p>
+      ],
+    },
+  ];
+  return (
+    <>
+      <section className="card diagnosis">
+        <div className="row diag-top">
+          <div>
+            <h2 aria-live="polite">
+              <span className={"dot " + s.state} />
+              {t(...pair(states, s.state))}
+            </h2>
+            <p>
+              {t("上次检测", "Last check")} {time(s.last_check, true)}
+              {s.latency_ms != null && " · " + s.latency_ms + " ms"}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button disabled={busy} onClick={() => run({ op: "export" })}>
+              <Download />
+              {t("导出脱敏报告", "Export report")}
+            </button>
+            <button
+              className="primary"
+              disabled={busy || checking}
+              onClick={() => run({ op: "doctor" })}
+            >
+              <ScanLine />
+              {checking
+                ? t("检测中…", "Checking…")
+                : t("运行诊断", "Run diagnostics")}
+            </button>
+          </div>
         </div>
-      ))}
-      <p>
-        {t(
-          "诊断不提交账号或密码。报告仅包含版本、状态、区域、时间、延迟和以上检测结果，不含账号、地址或网络标识。",
-          "Diagnostics do not submit credentials. Reports include status and diagnostics without account or network identifiers.",
-        )}
-      </p>
-      <div className="flex gap-2">
-        <button
-          className="primary"
-          disabled={busy}
-          onClick={() => run({ op: "doctor" })}
-        >
-          {t("运行诊断", "Run diagnostics")}
-        </button>
-        <button disabled={busy} onClick={() => run({ op: "export" })}>
-          {t("导出脱敏报告", "Export report")}
-        </button>
-      </div>
-      <h2>
-        {t("教学区可信网络", "Trusted teaching networks")} · {count}
-      </h2>
-      <p>
-        {count
-          ? t(
-              "仅允许在已记住的教学区网络登录。清空后恢复默认。",
-              "Sign-in is limited to remembered teaching networks. Clear to restore defaults.",
-            )
-          : t(
-              "默认自动核验校园网。记住首个网络后，教学区登录将限制在可信列表内。",
-              "Remember a verified network to limit teaching sign-in to your list.",
-            )}
-      </p>
-      <div className="flex gap-2">
-        <button
-          disabled={busy || !canTrust || s.trusted}
-          onClick={() =>
-            run({ op: "trust_teaching", network_id: s.network_id })
-          }
-        >
-          {s.trusted
-            ? t("已记住当前网络", "Network remembered")
-            : t("记住当前网络", "Remember network")}
-        </button>
-        {count > 0 && (
+        <div className="diag-links">
+          {links.map(({ icon: Icon, label, value, tone, hint }) => (
+            <div key={label} data-tone={tone}>
+              <span className="diag-icon">
+                <Icon />
+              </span>
+              <div>
+                <p>{label}</p>
+                <strong>
+                  {tone === "ok" ? (
+                    <span className="ok-check" title={value}>
+                      <Check aria-hidden />
+                      <span className="sr-only">{value}</span>
+                      {hint}
+                    </span>
+                  ) : (
+                    value
+                  )}
+                </strong>
+              </div>
+            </div>
+          ))}
+        </div>
+        {s.detail &&
+          !(
+            s.state === "Online" &&
+            s.detail === "Teaching session and Internet verified" &&
+            links.every((x) => x.tone === "ok")
+          ) && <p className="diag-description">{translate(t, s.detail)}</p>}
+      </section>
+      <Guidance {...props} />
+      <section className="card probe-list">
+        <h2>
+          <Activity />
+          {t("外网探测", "Internet probes")}
+        </h2>
+        {probes.map(([label, result]) => {
+          const passed = result === "ok",
+            skipped = !result || result === "skipped";
+          return (
+            <div key={label} className="row">
+              <span>{label}</span>
+              <span
+                className="probe-result"
+                title={results[result ?? ""] ?? t("暂无结果", "No result")}
+                data-tone={skipped ? "neutral" : passed ? "ok" : "warn"}
+              >
+                {!skipped && (passed ? <CircleCheck /> : <CircleAlert />)}
+                {skipped && <span aria-hidden>—</span>}
+                <span className={passed || skipped ? "sr-only" : undefined}>
+                  {results[result ?? ""] ?? t("暂无结果", "No result")}
+                </span>
+              </span>
+            </div>
+          );
+        })}
+      </section>
+      <section className="card diag-details">
+        {groups.map(({ title, icon: Icon, rows }) => (
+          <details key={title}>
+            <summary>
+              <Icon />
+              {title}
+              <ChevronDown />
+            </summary>
+            <dl>
+              {rows.map(([label, value]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{value || "—"}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        ))}
+      </section>
+      <section className="card stack">
+        <h2>
+          {t("教学区可信网络", "Trusted teaching networks")} · {count}
+        </h2>
+        <p>
+          {count
+            ? t(
+                "仅允许在已记住的教学区网络登录。清空后恢复默认。",
+                "Sign-in is limited to remembered teaching networks. Clear to restore defaults.",
+              )
+            : t(
+                "默认自动核验校园网。记住首个网络后，教学区登录将限制在可信列表内。",
+                "Remember a verified network to limit teaching sign-in to your list.",
+              )}
+        </p>
+        <div className="flex gap-2">
           <button
-            disabled={busy}
-            onClick={() => run({ op: "clear_teaching_trust" })}
+            disabled={busy || !canTrust || s.trusted}
+            onClick={() =>
+              run({ op: "trust_teaching", network_id: s.network_id })
+            }
           >
-            {t("清空并解除限制", "Clear and remove restriction")}
+            {s.trusted
+              ? t("当前网络可信", "Network remembered")
+              : t("记住当前网络", "Remember network")}
           </button>
+          {count > 0 && (
+            <button
+              disabled={busy}
+              onClick={() => run({ op: "clear_teaching_trust" })}
+            >
+              {t("清空并解除限制", "Clear and remove restriction")}
+            </button>
+          )}
+        </div>
+      </section>
+      <p className="diag-note">
+        {t(
+          "运行诊断不会提交账号或密码。导出的报告不含账号、地址或网络标识。",
+          "Diagnostics never submit credentials. Reports exclude accounts, addresses and network identifiers.",
         )}
-      </div>
-    </section>
+      </p>
+    </>
   );
 }

@@ -68,7 +68,7 @@ for (const [width, height] of [
                     latency: { mean: 184, p95: 352, count: 54 },
                     versions: [
                       {
-                        version: "2.0.0-beta.10",
+                        version: "2.0.0-beta.11",
                         monitored: 150,
                         online: 90,
                         latency: { p95: 352 },
@@ -84,7 +84,7 @@ for (const [width, height] of [
                         end: 1767255900,
                         recovered: true,
                         causes: ["dns", "portal"],
-                        version: "2.0.0-beta.10",
+                        version: "2.0.0-beta.11",
                       },
                     ],
                   },
@@ -116,10 +116,19 @@ for (const [width, height] of [
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "网络在线" })).toBeVisible();
     await expect(page.getByText("虚拟默认路由")).toBeVisible();
+    await page.getByRole("button", { name: "浅色", exact: true }).click();
     await page.screenshot({ path: testInfo.outputPath("overview.png") });
+    await page.getByRole("button", { name: "深色", exact: true }).click();
+    await expect(page.locator(".campus .night").first()).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("night.png") });
+    await page.getByRole("button", { name: "跟随系统", exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "system");
     await page.getByLabel("Language / 语言").selectOption("en");
     await page.getByRole("button", { name: "Settings" }).click();
-    await page.getByLabel("Appearance").selectOption("dark");
+    await page
+      .getByRole("group", { name: "Theme picker" })
+      .getByRole("button", { name: "Dark" })
+      .click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.screenshot({ path: testInfo.outputPath("settings.png") });
     for (const name of [
@@ -135,7 +144,9 @@ for (const [width, height] of [
         await expect(page.getByText("75%", { exact: true })).toBeVisible();
         await expect(page.getByText("80%", { exact: true })).toBeVisible();
         await expect(page.getByText("20 s", { exact: true })).toBeVisible();
-        await expect(page.getByRole("application").last()).toContainText("0s");
+        await expect(
+          page.locator(".daily").getByRole("application"),
+        ).toContainText("0h6h12h18h24h");
         await page.getByLabel("Language / 语言").selectOption("zh");
         await expect(
           page.getByText("验证在线率", { exact: true }),

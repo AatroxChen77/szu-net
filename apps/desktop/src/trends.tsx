@@ -3,14 +3,13 @@ import { useState, useEffect } from "react";
 import {
   BarChart,
   Bar,
-  Legend,
   CartesianGrid,
   XAxis,
   YAxis,
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import { Metric } from "./views";
+import { Activity } from "lucide-react";
 import {
   duration,
   localRange,
@@ -63,7 +62,7 @@ export default function Trends({ t }: { t: T }) {
     ["online", t("验证在线", "Verified online"), "#16a085"],
     ["uncertain", t("探测异常", "Inconclusive"), "#e59c30"],
     ["offline", t("确认离线", "Offline"), "#dc5265"],
-    ["gap", t("无记录", "Unobserved"), "#9596ad"],
+    ["gap", t("无记录", "Unobserved"), "#99adbf"],
   ] as const;
   const totals = (x: Stats["daily"][number] | Stats) => ({
     online: x.online_secs,
@@ -71,11 +70,16 @@ export default function Trends({ t }: { t: T }) {
     offline: x.known_secs - x.online_secs,
     gap: x.unknown_secs ?? 0,
   });
+  const maxDay = Math.max(
+    0,
+    ...(data?.daily ?? []).map((x) => monitored(x) + (x.unknown_secs ?? 0)),
+  );
+  const fullScale = maxDay >= 18 * 3600 && maxDay <= 86400;
   const faults =
     (data?.faults?.DnsFailure ?? 0) + (data?.faults?.Degraded ?? 0);
   return (
     <>
-      <div className="flex gap-2 items-center flex-wrap">
+      <div className="period">
         {[1, 7, 30, 90, 0].map((n) => (
           <button
             key={n}
@@ -123,25 +127,55 @@ export default function Trends({ t }: { t: T }) {
         <p>{t("读取中…", "Loading…")}</p>
       ) : (
         <>
-          <div className="grid grid-cols-3 gap-3">
-            <Metric
-              label={t("监测覆盖率", "Coverage")}
-              value={fraction(
-                monitored(data),
-                monitored(data) + data.unknown_secs,
-              )}
-            />
-            <Metric
-              label={t("验证在线率", "Verified uptime")}
-              value={percentage(data)}
-            />
-            <Metric
-              label={t("DNS 与连接异常", "DNS / degraded checks")}
-              value={faults}
-            />
+          <div className="kpis">
+            {(
+              [
+                [
+                  t("验证在线率", "Verified uptime"),
+                  percentage(data),
+                  data.online_secs,
+                  monitored(data),
+                  "var(--solid)",
+                ],
+                [
+                  t("监测覆盖率", "Coverage"),
+                  fraction(
+                    monitored(data),
+                    monitored(data) + data.unknown_secs,
+                  ),
+                  monitored(data),
+                  monitored(data) + data.unknown_secs,
+                  "#548ad9",
+                ],
+              ] as const
+            ).map(([label, value, n, d, color]) => (
+              <div className="card kpi" key={label}>
+                <div>
+                  <p>{label}</p>
+                  <strong>{value}</strong>
+                </div>
+                <span
+                  aria-hidden
+                  style={{
+                    background:
+                      "conic-gradient(" +
+                      color +
+                      " " +
+                      (d ? (100 * n) / d : 0) +
+                      "%,var(--line) 0)",
+                  }}
+                />
+              </div>
+            ))}
+            <div className="card kpi">
+              <div>
+                <p>{t("确认中断次数", "Confirmed outages")}</p>
+                <strong>{data.outages}</strong>
+              </div>
+              <Activity aria-hidden />
+            </div>
           </div>
-          {data.quality && <QualityView data={data} t={t} change={change} />}
-          <div className="card stack">
+          <div className="card stack daily">
             <h2>{t("每日连接时长", "Daily connectivity")}</h2>
             {faults > 0 && !data.uncertain_secs && data.unknown_secs > 0 && (
               <p>
@@ -152,7 +186,7 @@ export default function Trends({ t }: { t: T }) {
               </p>
             )}
             {monitored(data) ? (
-              <ResponsiveContainer width="100%" height={210}>
+              <ResponsiveContainer width="100%" height={166}>
                 <BarChart
                   data={data.daily.map((x) => ({ day: x.day, ...totals(x) }))}
                   margin={{ top: 10, right: 15, left: -10, bottom: 0 }}
@@ -165,13 +199,19 @@ export default function Trends({ t }: { t: T }) {
                     stroke="var(--muted)"
                   />
                   <YAxis
+                    domain={fullScale ? [0, 86400] : undefined}
+                    ticks={
+                      fullScale ? [0, 21600, 43200, 64800, 86400] : undefined
+                    }
                     allowDecimals={false}
                     tickFormatter={(v: number) =>
-                      v >= 3600
-                        ? +(v / 3600).toFixed(1) + "h"
-                        : v >= 60
-                          ? +(v / 60).toFixed(1) + "m"
-                          : v + "s"
+                      v === 0 && fullScale
+                        ? "0h"
+                        : v >= 3600
+                          ? +(v / 3600).toFixed(1) + "h"
+                          : v >= 60
+                            ? +(v / 60).toFixed(1) + "m"
+                            : v + "s"
                     }
                     fontSize={11}
                     stroke="var(--muted)"
@@ -180,11 +220,6 @@ export default function Trends({ t }: { t: T }) {
                     formatter={(v) => duration(Number(v))}
                     contentStyle={{ background: "var(--panel)" }}
                   />
-                  <Legend
-                    iconType="circle"
-                    iconSize={9}
-                    wrapperStyle={{ fontSize: 12 }}
-                  />
                   {series.map(([key, name, color]) => (
                     <Bar
                       key={key}
@@ -192,7 +227,7 @@ export default function Trends({ t }: { t: T }) {
                       dataKey={key}
                       fill={color}
                       stackId="time"
-                      maxBarSize={54}
+                      maxBarSize={36}
                       isAnimationActive={false}
                     />
                   ))}
@@ -201,58 +236,67 @@ export default function Trends({ t }: { t: T }) {
             ) : (
               <p>{t("还没有可用的检测记录。", "No measurements yet.")}</p>
             )}
-            {series.map(([key, name, color]) => (
-              <div className="row" key={key}>
-                <span>
-                  <span aria-hidden style={{ color }}>
-                    ●{" "}
-                  </span>
-                  {name}
-                </span>
-                <span>{duration(totals(data)[key])}</span>
-              </div>
-            ))}
-            <div className="row">
-              {t("确认中断次数", "Confirmed outages")}
-              <span>{data.outages}</span>
+            <div className="durations">
+              {series.map(([key, name, color]) => (
+                <div key={key}>
+                  <p>
+                    <i style={{ background: color }} />
+                    {name}
+                  </p>
+                  <strong>{duration(totals(data)[key])}</strong>
+                </div>
+              ))}
             </div>
-            <div className="row">
-              {t("认证尝试", "Sign-in attempts")}
-              <span>{data.attempts}</span>
+            <div className="counts">
+              <span>
+                {t("平均恢复时间", "Mean recovery time")}{" "}
+                <b>{duration(data.avg_recovery_secs)}</b>
+              </span>
+              <span>
+                {t("认证尝试", "Sign-in attempts")} <b>{data.attempts}</b>
+              </span>
+              <span>
+                {t("DNS 与连接异常", "DNS / degraded checks")} <b>{faults}</b>
+              </span>
             </div>
-            <div className="row">
-              {t("平均恢复时间", "Mean recovery time")}
-              <span>{duration(data.avg_recovery_secs)}</span>
-            </div>
-            <p>
-              {t(
-                "覆盖率按所选时间计算。验证在线率为在线时长占监测时长的比例，监测时长包含探测异常和确认离线。",
-                "Coverage uses the selected period. Verified uptime divides online time by monitored time, including inconclusive and offline intervals.",
-              )}
-            </p>
-            {data.unknown_secs > 0 && (
+            <details>
+              <summary>
+                {t(
+                  "统计口径与异常明细",
+                  "How metrics are calculated and fault details",
+                )}
+              </summary>
               <p>
                 {t(
-                  "无记录包括暂停、休眠、监测开始前和旧版未计时的区间。旧版的异常次数仍会显示，无法还原的时长不参与在线率计算。",
-                  "Unobserved time includes pauses, sleep, time before monitoring and gaps in older versions. Historical failures without durations count as events only.",
+                  "覆盖率按所选时间计算。验证在线率为在线时长占监测时长的比例，监测时长包含探测异常和确认离线。",
+                  "Coverage uses the selected period. Verified uptime divides online time by monitored time, including inconclusive and offline intervals.",
                 )}
               </p>
-            )}
-            <p>
-              {t(
-                "DNS 异常和连接不稳定按次记录，连续重试可能属于同一次故障。仅从在线转为无网络或需要认证时计一次确认中断。",
-                "DNS failures and degraded checks include retries. A confirmed outage starts when an online connection loses its network or requires sign-in.",
+              {data.unknown_secs > 0 && (
+                <p>
+                  {t(
+                    "无记录包括暂停、休眠、监测开始前和旧版未计时的区间。旧版的异常次数仍会显示，无法还原的时长不参与在线率计算。",
+                    "Unobserved time includes pauses, sleep, time before monitoring and gaps in older versions. Historical failures without durations count as events only.",
+                  )}
+                </p>
               )}
-            </p>
-            {Object.entries(data.faults ?? {}).map(([state, count]) => (
-              <div className="row" key={state}>
-                {t(states[state]?.[0] ?? state, states[state]?.[1] ?? state)}
-                <span>
-                  {count} {t("次检测", "observations")}
-                </span>
-              </div>
-            ))}
+              <p>
+                {t(
+                  "DNS 异常和连接不稳定按次记录，连续重试可能属于同一次故障。仅从在线转为无网络或需要认证时计一次确认中断。",
+                  "DNS failures and degraded checks include retries. A confirmed outage starts when an online connection loses its network or requires sign-in.",
+                )}
+              </p>
+              {Object.entries(data.faults ?? {}).map(([state, count]) => (
+                <div className="row" key={state}>
+                  {t(states[state]?.[0] ?? state, states[state]?.[1] ?? state)}
+                  <span>
+                    {count} {t("次检测", "observations")}
+                  </span>
+                </div>
+              ))}
+            </details>
           </div>
+          {data.quality && <QualityView data={data} t={t} change={change} />}
         </>
       )}
     </>

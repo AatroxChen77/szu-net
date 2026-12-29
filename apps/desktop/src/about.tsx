@@ -1,6 +1,14 @@
 import { useEffect, useState, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ShieldCheck, RefreshCw, Keyboard } from "lucide-react";
+import {
+  ShieldCheck,
+  RefreshCw,
+  Keyboard,
+  CircleCheck,
+  RotateCcw,
+  Download,
+  CloudDownload,
+} from "lucide-react";
 import { Confirm, Toggle } from "./settings";
 import type { T } from "./model";
 
@@ -187,24 +195,33 @@ export function About({
   }
   return (
     <>
-      <article className="card stack">
-        <h2>
-          <ShieldCheck />
-          SZU Network Guardian
-        </h2>
-        <p>
-          {t(
-            "深圳大学校园网连接检测与自动认证。配置和活动记录保存在本机。",
-            "SZU connectivity checks and sign-in. Settings and activity stay on this device.",
-          )}
-        </p>
-        <div className="row">
-          {t("桌面端", "Desktop")}
-          <code>{version}</code>
+      <article className="card product">
+        <div className="product-title">
+          <span>
+            <ShieldCheck />
+          </span>
+          <div>
+            <h2>SZU Network Guardian</h2>
+            <p>
+              {t("深圳大学校园网守护", "Shenzhen University network guardian")}
+            </p>
+          </div>
+          <b>
+            {version.includes("-")
+              ? t("预览版", "Preview")
+              : t("正式版", "Stable")}
+          </b>
         </div>
-        <div className="row">
-          {t("后台服务", "Daemon")}
-          <code>{daemon ?? "—"}</code>
+        <div className="versions">
+          <span>
+            {t("桌面端", "Desktop")} <code>{version}</code>
+          </span>
+          <span>
+            {t("后台服务", "Daemon")} <code>{daemon ?? "—"}</code>
+            {daemon === version && (
+              <CircleCheck aria-label={t("版本一致", "Versions match")} />
+            )}
+          </span>
         </div>
         {daemon && daemon !== version && (
           <p role="alert">
@@ -214,21 +231,24 @@ export function About({
             )}
           </p>
         )}
-        <p>
-          {version.includes("-")
-            ? t(
-                "检查 GitHub 公开发行版，包含预览版。",
-                "Checks public GitHub releases, including previews.",
-              )
-            : t(
-                "只检查 GitHub 公开正式版。",
-                "Checks public stable releases only.",
-              )}{" "}
-          {t(
-            "无需登录，不发送账号或日志。安装前需确认并校验签名。",
-            "No sign-in, account data or logs required. Installation requires confirmation and a verified signature.",
-          )}
-        </p>
+      </article>
+      <article className="card updates stack">
+        <div className="row">
+          <h2>
+            <CloudDownload />
+            {t("软件更新", "Software updates")}
+          </h2>
+          <button
+            className="primary"
+            disabled={check === "checking" || installing}
+            onClick={() => void updates()}
+          >
+            <RefreshCw />
+            {check === "checking"
+              ? t("正在检查…", "Checking…")
+              : t("检查更新", "Check for updates")}
+          </button>
+        </div>
         <Toggle
           value={auto}
           label={t("每天自动检查更新", "Check for updates daily")}
@@ -241,23 +261,23 @@ export function About({
             }
           }}
         />
-        <button
-          className="w-fit"
-          disabled={check === "checking" || installing}
-          onClick={() => void updates()}
-        >
-          <RefreshCw />
-          {check === "checking"
-            ? t("正在检查…", "Checking…")
-            : t("检查更新", "Check for updates")}
-        </button>
+        <p>
+          {version.includes("-")
+            ? t("包含预览版。", "Includes previews. ")
+            : t("仅正式版。", "Stable only. ")}
+          {t(
+            "更新前校验签名，账号和日志保留在本机。",
+            "Updates are signature checked. Accounts and logs stay on device.",
+          )}
+        </p>
         {check === "failed" && <p role="alert">{unreachable}</p>}
         {check === "limited" && <p role="alert">{limited}</p>}
         {check === "done" && (
-          <p role="status">
+          <p className="release-state" role="status">
+            {latest ? <Download /> : <CircleCheck />}
             {latest
               ? t("发现新版 ", "New release ") + latest
-              : t("未发现更新的公开版本。", "No newer public release found.")}
+              : t("当前为最新版本", "No newer public release found.")}
           </p>
         )}
         {installation?.installed && (
@@ -278,6 +298,7 @@ export function About({
                   select({ target: installation.previous!, revert: true })
                 }
               >
+                <RotateCcw />
                 {t("回滚到 ", "Roll back to ")}
                 {installation.previous}
               </button>
@@ -313,7 +334,7 @@ export function About({
           https://github.com/AatroxChen77/szu-net/releases
         </code>
       </article>
-      <article className="card stack">
+      <article className="card stack shortcuts">
         <h2>
           <Keyboard />
           {t("快捷键", "Shortcuts")}

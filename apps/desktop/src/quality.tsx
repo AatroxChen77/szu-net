@@ -1,3 +1,4 @@
+import { CircleCheck } from "lucide-react";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -66,7 +67,7 @@ export function QualityView({
     a[0],
     Math.max(0, seconds - a[0] - a[1] - a[2]),
   ];
-  const colors = ["#16a085", "#e59c30", "#dc5265", "#9596ad"];
+  const colors = ["#16a085", "#e59c30", "#dc5265", "#99adbf"];
   const names = [
     t("在线", "Online"),
     t("异常", "Uncertain"),
@@ -154,9 +155,15 @@ export function QualityView({
                 return (
                   <button
                     key={ts}
+                    data-issue={a[0] > 0 || a[2] > 0}
                     aria-pressed={slot === i}
                     title={label}
-                    aria-label={label}
+                    aria-label={
+                      label +
+                      (a[0] > 0 || a[2] > 0
+                        ? t(" · 存在异常", " · Interrupted or inconclusive")
+                        : "")
+                    }
                     onClick={() => select(i)}
                   >
                     {breakdown(a, seconds).map((v, j) => (
@@ -232,9 +239,14 @@ export function QualityView({
                 {time(x.start, true)} – {time(x.end, true)}
               </span>
               <span>
-                {x.recovered
-                  ? t("已恢复", "Recovered")
-                  : t("恢复未确认", "Unconfirmed")}{" "}
+                {x.recovered ? (
+                  <CircleCheck
+                    className="recovered"
+                    aria-label={t("已恢复", "Recovered")}
+                  />
+                ) : (
+                  t("恢复未确认", "Unconfirmed")
+                )}{" "}
                 · {x.version}
               </span>
             </div>
@@ -293,7 +305,7 @@ export function QualityView({
                 dataKey="p95"
                 name="P95"
                 unit=" ms"
-                stroke="#9973ef"
+                stroke="#548ad9"
                 isAnimationActive={false}
               />
             </LineChart>

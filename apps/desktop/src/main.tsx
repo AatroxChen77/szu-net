@@ -13,6 +13,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import {
+  Sun,
+  Moon,
+  Monitor,
+  Bell,
+  PowerSquare,
+  PanelsTopLeft,
+  Palette,
+  Check,
   LayoutDashboard,
   Stethoscope,
   ChartColumn,
@@ -148,7 +156,7 @@ export function App() {
       block(false);
     }
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dataset.theme = theme;
   }, [lang, theme]);
@@ -315,6 +323,7 @@ export function App() {
             </button>
           ))}
         </nav>
+        <div className="build-number">v{version}</div>
         <button className="ghost" disabled={busy} onClick={() => ask(true)}>
           <Power />
           {t("退出守护", "Quit all")}
@@ -323,14 +332,40 @@ export function App() {
       <main ref={main}>
         <header>
           <h1>{welcome ? t("欢迎使用", "Welcome") : pages[page]}</h1>
-          <select
-            aria-label="Language / 语言"
-            value={lang}
-            onChange={(e) => setLang(e.target.value)}
-          >
-            <option value="zh">简体中文</option>
-            <option value="en">English</option>
-          </select>
+          <div className="tools">
+            <div
+              className="appearance"
+              role="group"
+              aria-label={t("配色模式", "Color mode")}
+            >
+              {(
+                [
+                  ["light", Sun, t("浅色", "Light")],
+                  ["dark", Moon, t("深色", "Dark")],
+                  ["system", Monitor, t("跟随系统", "System")],
+                ] as const
+              ).map(([id, Icon, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  title={label}
+                  aria-label={label}
+                  aria-pressed={theme === id}
+                  onClick={() => setTheme(id)}
+                >
+                  <Icon />
+                </button>
+              ))}
+            </div>
+            <select
+              aria-label="Language / 语言"
+              value={lang}
+              onChange={(e) => setLang(e.target.value)}
+            >
+              <option value="zh">简体中文</option>
+              <option value="en">English</option>
+            </select>
+          </div>
         </header>
         <div className="stack">
           <About
@@ -392,31 +427,62 @@ export function App() {
           ) : null}
           {page === 4 && s && (
             <>
-              <section className="card stack">
-                <h2>{t("常规", "General")}</h2>
-                <label className="row">
+              <section className="card appearance-card">
+                <h2>
+                  <Palette />
                   {t("外观", "Appearance")}
-                  <select
-                    value={theme}
-                    onChange={(e) => setTheme(e.target.value)}
-                  >
-                    <option value="system">{t("跟随系统", "System")}</option>
-                    <option value="light">{t("浅色", "Light")}</option>
-                    <option value="dark">{t("深色", "Dark")}</option>
-                  </select>
-                </label>
+                </h2>
+                <div
+                  className="theme-tiles"
+                  role="group"
+                  aria-label={t("主题选择", "Theme picker")}
+                >
+                  {(
+                    [
+                      ["light", Sun, t("浅色", "Light")],
+                      ["dark", Moon, t("深色", "Dark")],
+                      ["system", Monitor, t("跟随系统", "System")],
+                    ] as const
+                  ).map(([id, Icon, label]) => (
+                    <button
+                      key={id}
+                      aria-pressed={theme === id}
+                      onClick={() => setTheme(id)}
+                    >
+                      <span className={"swatch " + id} aria-hidden>
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <span>
+                        <Icon />
+                        {label}
+                        {theme === id && <Check />}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+              <section className="card preferences">
+                <h2>
+                  <Settings />
+                  {t("常规", "General")}
+                </h2>
                 <Toggle
+                  icon={<Bell />}
                   label={t("状态变化通知", "Status notifications")}
                   value={notify === "on"}
                   onChange={(v) => setNotify(v ? "on" : "off")}
                 />
                 <Toggle
+                  icon={<PowerSquare />}
                   label={t("开机自动启动", "Launch at login")}
                   value={!!prefs?.startup}
                   disabled={busy || prefs?.startup == null}
                   onChange={(startup) => run({ op: "preferences", startup })}
                 />
                 <Toggle
+                  icon={<PanelsTopLeft />}
                   label={t("启动时隐藏窗口", "Start hidden")}
                   value={!!prefs?.hidden}
                   disabled={busy || !prefs?.tray}
@@ -432,6 +498,7 @@ export function App() {
                 )}
                 {s && (
                   <Toggle
+                    icon={<ShieldCheck />}
                     label={t("自动守护校园网", "Auto guard")}
                     value={s.config.auto_guard}
                     disabled={busy}

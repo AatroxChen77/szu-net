@@ -1,8 +1,8 @@
-import { useState, useLayoutEffect } from "react";
+import { useState, useLayoutEffect, type ReactNode } from "react";
 import * as Switch from "@radix-ui/react-switch";
 import * as Dialog from "@radix-ui/react-dialog";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderInput, ShieldCheck, X } from "lucide-react";
+import { FolderInput, ShieldCheck, X, Timer } from "lucide-react";
 import { zones, type Snapshot, type Request, type T } from "./model";
 
 type Props = {
@@ -16,11 +16,13 @@ type Props = {
 };
 
 export function Toggle({
+  icon,
   label,
   value,
   onChange,
   disabled = false,
 }: {
+  icon?: ReactNode;
   label: string;
   value: boolean;
   onChange: (v: boolean) => void;
@@ -28,7 +30,10 @@ export function Toggle({
 }) {
   return (
     <label className="row">
-      {label}
+      <span className="toggle-label">
+        {icon}
+        {label}
+      </span>
       <Switch.Root
         aria-label={label}
         checked={value}
@@ -85,7 +90,7 @@ export function Account({ s, t, busy, run, welcome, done, dirty }: Props) {
   }
   return (
     <form
-      className="card stack"
+      className="card stack settings-form"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -336,7 +341,7 @@ export function Timers({
   }, [changed, dirty]);
   return (
     <form
-      className="card stack"
+      className="card stack settings-form"
       onSubmit={(e) => {
         e.preventDefault();
         const data = new FormData(e.currentTarget);
@@ -348,7 +353,10 @@ export function Timers({
         });
       }}
     >
-      <h2>{t("检测参数（秒）", "Timing (seconds)")}</h2>
+      <h2>
+        <Timer />
+        {t("检测参数（秒）", "Timing (seconds)")}
+      </h2>
       <p>
         {t(
           "教学区在线时，检测间隔最长 60 秒。异常后 5 秒复查，恢复后 15 秒内再次确认。",
