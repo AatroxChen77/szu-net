@@ -69,6 +69,9 @@ fn launch(exe: &std::path::Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub use szu_platform::monitor;
+
 #[cfg(test)]
 mod tests {
     use super::*;

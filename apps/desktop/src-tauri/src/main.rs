@@ -36,6 +36,8 @@ async fn quit_all(app: AppHandle) -> Result<(), String> {
     match recovery::shutdown().await {
         Err(e) if e != "Guardian unavailable" => Err(e),
         _ => {
+            #[cfg(windows)]
+            szu_ipc::monitor::disarm("quit-all");
             app.exit(0);
             Ok(())
         }
@@ -306,7 +308,11 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
                 show(app);
                 let _ = app.emit("navigate", if target == "settings" { 4 } else { 1 });
             }
-            "ui" => app.exit(0),
+            "ui" => {
+                #[cfg(windows)]
+                szu_ipc::monitor::disarm("quit-desktop-only");
+                app.exit(0)
+            }
             "quit" => {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
@@ -336,13 +342,21 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|a| a == "--recover") {
+                show(app)
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             #[cfg(windows)]
-            tauri::async_runtime::spawn(recovery::supervise());
+            {
+                szu_ipc::monitor::record("desktop-start");
+                szu_ipc::monitor::arm();
+                tauri::async_runtime::spawn(recovery::supervise());
+            }
             let handle = app.handle();
             let supported = !cfg!(target_os = "linux")
                 || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|s| {
@@ -351,13 +365,14 @@ fn main() {
                         .any(|d| s.contains(d))
                 });
             let tray = supported && install_tray(handle).is_ok();
-            let hidden = handle
-                .path()
-                .app_config_dir()
-                .ok()
-                .and_then(|dir| fs::read_to_string(dir.join("hidden")).ok())
-                .as_deref()
-                == Some("1");
+            let hidden = std::env::args_os().any(|arg| arg == "--recover")
+                || handle
+                    .path()
+                    .app_config_dir()
+                    .ok()
+                    .and_then(|dir| fs::read_to_string(dir.join("hidden")).ok())
+                    .as_deref()
+                    == Some("1");
             if !tray || !hidden {
                 show(handle)
             } else {

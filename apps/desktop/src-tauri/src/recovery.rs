@@ -57,6 +57,8 @@ pub async fn status() -> Result<Value, String> {
     {
         return result;
     }
+    #[cfg(windows)]
+    szu_ipc::monitor::record("daemon-unavailable-launch");
     szu_ipc::ensure_daemon()?;
     for _ in 0..15 {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -82,11 +84,16 @@ pub async fn shutdown() -> Result<Value, String> {
 
 #[cfg(windows)]
 pub async fn supervise() {
+    let mut last_check = Instant::now();
     loop {
         // Detect a dead daemon even while the WebView is hidden. reserve()
         // still bounds crash loops and disallows relaunch during quit/update.
         tokio::time::sleep(Duration::from_secs(5)).await;
         let _ = status().await;
+        if last_check.elapsed() >= Duration::from_secs(60) {
+            szu_ipc::monitor::check_helper();
+            last_check = Instant::now();
+        }
     }
 }
 

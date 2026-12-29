@@ -191,12 +191,16 @@ pub async fn install_release(app: AppHandle, target: String, revert: bool) -> Re
             return Err(e);
         }
     }
+    #[cfg(windows)]
+    szu_ipc::monitor::disarm(if revert { "rollback" } else { "upgrade" });
     tokio::time::sleep(Duration::from_millis(600)).await;
     if std::process::Command::new(launch)
         .args(["/P", "/UPDATE", "/R"])
         .spawn()
         .is_err()
     {
+        #[cfg(windows)]
+        szu_ipc::monitor::arm();
         crate::recovery::resume_after_failed_launch().await;
         return Err("Installer launch failed".into());
     }

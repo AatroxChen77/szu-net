@@ -130,6 +130,9 @@ impl History {
             d["latency"] =
                 self.daily_latency(d["start"].as_i64().unwrap(), d["end"].as_i64().unwrap())?;
         }
+        // Compute missing coverage over the full selected range, not just the 24h strip.
+        let mut cursor = from;
+        let mut gaps = Vec::new();
         let mut longest = 0;
         let mut run = 0;
         let mut prev = -1;
@@ -141,6 +144,10 @@ impl History {
         while let Some(row) = rows.next()? {
             let a: i64 = row.get(0)?;
             let b: i64 = row.get(1)?;
+            if a - cursor >= 300 {
+                gaps.push([cursor, a]);
+            }
+            cursor = cursor.max(b);
             let idx = usize::try_from(row.get::<_, i64>(2)?)?;
             run = if idx == 1 {
                 b - a + if a == prev { run } else { 0 }
@@ -157,6 +164,12 @@ impl History {
                 t = end;
             }
         }
+        if to - cursor >= 300 {
+            gaps.push([cursor, to]);
+        }
+        let gap_count = gaps.len();
+        gaps.reverse();
+        gaps.truncate(10);
         let total = issues.len();
         let issues: Vec<_> = issues
             .into_iter()
@@ -165,7 +178,7 @@ impl History {
             .take(100)
             .collect();
         Ok(
-            json!({"from":from,"to":to,"timeline_start":first,"timeline":slots,"longest":longest,"latency":latency(&mut all),"versions":versions,"auto_attempts":attempts,"auto_successes":successes,"issue_count":total,"issues":issues,"page":page}),
+            json!({"gap_count":gap_count,"gaps":gaps,"from":from,"to":to,"timeline_start":first,"timeline":slots,"longest":longest,"latency":latency(&mut all),"versions":versions,"auto_attempts":attempts,"auto_successes":successes,"issue_count":total,"issues":issues,"page":page}),
         )
     }
 }
@@ -218,4 +231,22 @@ mod tests {
         db.clear().unwrap();
         assert_eq!(db.stats(0, 1400).unwrap()["quality"]["versions"], json!([]));
     }
+}
+
+#[test]
+fn gaps_are_clipped_bounded_and_not_outages() {
+    let db = History::open(Path::new(":memory:")).unwrap();
+    db.span(90, 120, true).unwrap();
+    db.uncertain(120, 150).unwrap();
+    db.span(600, 700, false).unwrap();
+    let q = db.stats(100, 1100).unwrap();
+    assert_eq!(q["quality"]["gap_count"], 2);
+    assert_eq!(q["quality"]["gaps"], json!([[700, 1100], [150, 600]]));
+    assert_eq!(q["unknown_secs"], 850);
+    assert_eq!(q["outages"], 0);
+    assert_eq!(db.stats(500, 620).unwrap()["quality"]["gap_count"], 0);
+    assert_eq!(
+        db.stats(900, 1200).unwrap()["quality"]["gaps"],
+        json!([[900, 1200]])
+    );
 }

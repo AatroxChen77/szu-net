@@ -348,3 +348,57 @@ async fn automatic_success_requires_accepted_and_verified_on_same_network() {
         assert_eq!(s["quality"]["auto_successes"], success);
     }
 }
+
+#[tokio::test]
+async fn route_churn_preserves_only_accepted_same_link_verification() {
+    for case in [
+        "reconnected",
+        "changed",
+        "paused",
+        "expired",
+        "pending",
+        "failed",
+        "stale",
+    ] {
+        let mut g = fixture();
+        g.active = true;
+        g.cfg.dorm_network = Some("f".repeat(64));
+        g.event(observation(Kind::AuthRequired, Mode::Guard));
+        g.jobs.abort_all();
+        if case != "pending" {
+            g.event(Event::Login(
+                if case == "failed" {
+                    Outcome::Transient
+                } else {
+                    Outcome::Accepted
+                },
+                Mode::Guard,
+            ));
+        }
+        let ts = now();
+        g.invalidate_network(ts).await;
+        g.invalidate_network(ts + 1).await;
+        if case == "paused" {
+            g.command(json!({"op":"pause"})).await.unwrap();
+        }
+        if case == "expired" {
+            g.invalidate_network(ts + 90).await;
+        }
+        if case == "stale" {
+            g.event(observation(Kind::AuthRequired, Mode::Diagnostic));
+        }
+        let mut check = observation(Kind::Online, Mode::Guard);
+        if case == "changed" {
+            if let Event::Probe(p, _) = &mut check {
+                p.network_id = Some("a".repeat(64));
+            }
+        }
+        g.event(check);
+        let s = g.db.stats(ts - 60, ts + 2).unwrap();
+        assert_eq!(
+            s["quality"]["auto_successes"],
+            u64::from(case == "reconnected"),
+            "{case}"
+        );
+    }
+}

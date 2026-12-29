@@ -56,6 +56,10 @@ do {
         adapterDns = $value.diagnostics.adapter_dns -eq $true
         systemDns = $value.diagnostics.system_dns -eq $true
         fakeIp = $value.diagnostics.fake -eq $true
+        recent = $value.diagnostics.recent -eq $true
+        primary = if ($value.diagnostics.primary -cin 'ok','dns','timeout','transport','srun','portal','redirect','response','skipped') { $value.diagnostics.primary }
+        secondary = if ($value.diagnostics.secondary -cin 'ok','dns','timeout','transport','srun','portal','redirect','response','skipped') { $value.diagnostics.secondary }
+        retry = if ($value.diagnostics.retry -cin 'ok','dns','timeout','transport','srun','portal','redirect','response','skipped') { $value.diagnostics.retry }
         session = if ($value.diagnostics.session -cin 'online','offline','skipped','unknown','conflict','unverified','limited','verified','mismatch') { $value.diagnostics.session }
         desktopId = $desktop.Id
         desktopPrivateBytes = $desktop.PrivateMemorySize64

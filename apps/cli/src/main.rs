@@ -14,6 +14,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WatchDesktop {
+        pid: u32,
+    },
     Status,
     /// Configure an account using a hidden prompt. No passwords on the command line.
     Setup {
@@ -114,6 +119,12 @@ async fn run(command: Command) -> Result<Value, String> {
         connect_or_start().await?;
     }
     let request = match command {
+        #[cfg(windows)]
+        WatchDesktop { pid } => {
+            return szu_platform::monitor::watch(pid)
+                .map(|_| json!(true))
+                .map_err(|_| "Desktop monitor unavailable".into())
+        }
         Version => return Ok(json!({"version":env!("CARGO_PKG_VERSION")})),
         Service { action } => {
             szu_platform::service(matches!(action, self::Service::Install))?;

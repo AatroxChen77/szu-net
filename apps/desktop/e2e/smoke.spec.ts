@@ -60,13 +60,15 @@ for (const [width, height] of [
                           ? [0, 0, 0]
                           : [0, 3600, 0],
                     ),
+                    gaps: [[1767225600, 1767240000]],
+                    gap_count: 1,
                     longest: 54000,
                     auto_attempts: 2,
                     auto_successes: 1,
                     latency: { mean: 184, p95: 352, count: 54 },
                     versions: [
                       {
-                        version: "2.0.0-beta.9",
+                        version: "2.0.0-beta.10",
                         monitored: 150,
                         online: 90,
                         latency: { p95: 352 },
@@ -82,14 +84,14 @@ for (const [width, height] of [
                         end: 1767255900,
                         recovered: true,
                         causes: ["dns", "portal"],
-                        version: "2.0.0-beta.9",
+                        version: "2.0.0-beta.10",
                       },
                     ],
                   },
-                  online_secs: 90,
-                  known_secs: 100,
+                  online_secs: 43200,
+                  known_secs: 57580,
                   uncertain_secs: 20,
-                  unknown_secs: 30,
+                  unknown_secs: 14400,
                   faults: { Degraded: 1, DnsFailure: 2 },
                   outages: 1,
                   attempts: 1,
@@ -97,10 +99,10 @@ for (const [width, height] of [
                   daily: [
                     {
                       day: "2026-01-01",
-                      online_secs: 90,
-                      known_secs: 100,
+                      online_secs: 43200,
+                      known_secs: 57580,
                       uncertain_secs: 20,
-                      unknown_secs: 30,
+                      unknown_secs: 14400,
                     },
                   ],
                 };
@@ -137,6 +139,10 @@ for (const [width, height] of [
         await page.getByLabel("Language / 语言").selectOption("zh");
         await expect(
           page.getByText("验证在线率", { exact: true }),
+        ).toBeVisible();
+        await page.getByText("查看时段", { exact: false }).click();
+        await expect(
+          page.locator("details").getByText("4 h 0 min", { exact: true }),
         ).toBeVisible();
         await page.locator(".quality-strip button").nth(8).click();
         await expect(

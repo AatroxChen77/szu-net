@@ -16,6 +16,8 @@ type Latency = { mean: number; p95: number; count: number } | null;
 export type Quality = {
   from: number;
   to: number;
+  gap_count?: number;
+  gaps?: [number, number][];
   timeline_start: number;
   timeline: [number, number, number][];
   longest: number;
@@ -99,6 +101,33 @@ export function QualityView({
   }
   return (
     <>
+      {!!q.gaps?.length && (
+        <section className="card stack">
+          <div className="row">
+            <h2>{t("未监测时段", "Monitoring gaps")}</h2>
+            <strong>{duration(data.unknown_secs)}</strong>
+          </div>
+          <p>
+            {t(
+              "总时长包含所有空白。以下列出至少 5 分钟的时段，最多显示最近 10 段。期间网络状态未知，不计为断网。",
+              "Total includes all gaps. Showing up to 10 recent gaps of at least 5 minutes. Connectivity was unknown during these periods.",
+            )}
+          </p>
+          <details>
+            <summary className="cursor-pointer">
+              {t("查看时段", "View intervals")} ({q.gap_count})
+            </summary>
+            {q.gaps.map(([a, b]) => (
+              <div className="row" key={a}>
+                <span>
+                  {time(a, true)} – {time(b, true)}
+                </span>
+                <strong>{duration(b - a)}</strong>
+              </div>
+            ))}
+          </details>
+        </section>
+      )}
       <section className="card stack">
         <div className="row">
           <h2>{t("最近 24 小时", "Last 24 hours")}</h2>
@@ -173,8 +202,8 @@ export function QualityView({
         </div>
         <p>
           {t(
-            "仅统计自动认证尝试，登录获接受且首次复检在线才计成功。暂无尝试时显示 —。",
-            "Counts automatic attempts only. Success requires acceptance and an online first recheck. A dash means no attempts.",
+            "仅统计自动认证尝试，登录获接受后，30 秒内在同一物理网络首次复检在线才计成功。暂无尝试时显示 —。",
+            "Counts automatic attempts only. Success requires an online first recheck on the same physical network within 30 seconds of acceptance. A dash means no attempts.",
           )}
         </p>
       </section>

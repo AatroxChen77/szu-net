@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0-beta.10
+
+- On Windows the CLI watches the desktop for unexpected nonzero exits. Recovery is bounded and stops for explicit quits, upgrades and rollbacks. A local rotating lifecycle log records exit evidence.
+- Preserve attribution of an accepted automatic login through route changes for 30 seconds, requiring an online first recheck on the same physical network.
+- Race slow TUN DNS lookups against a live check using a recently verified peer. Cached redirects cannot select a portal.
+- Show recent monitoring gaps of at least five minutes and include a per-process memory trend script in the Windows portable archive.
+
 ## 2.0.0-beta.9
 
 - Discover previews from the public release feed and stable versions from the latest release redirect. Fall back to the REST API with per-source rate-limit cooldowns.

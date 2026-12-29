@@ -12,6 +12,11 @@ if ((Test-Path (Join-Path $env:APPDATA 'szu-net/config.toml')) -or
     (Get-Process -Name szu-netd,szu-net-desktop -ErrorAction SilentlyContinue)) {
     throw 'Use an unconfigured Windows profile without a running Guardian v2 instance.'
 }
+function Get-TestMonitor {
+    Get-Process -Name szu-net -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -eq $cli -and $_.CommandLine -match 'watch-desktop'
+    }
+}
 function Get-TestDaemon {
     Get-Process -Name szu-netd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $daemon }
 }
@@ -44,6 +49,8 @@ try {
         & "$PSScriptRoot/measure-guardian.ps1" -Directory $root -Report $csv -DurationSeconds 1
         & "$PSScriptRoot/measure-guardian.ps1" -Directory $root -Report $csv -DurationSeconds 1 -Resume
         $rows = @(Import-Csv -LiteralPath $csv)
+        $runs = @(& "$PSScriptRoot/memory-trend.ps1" -Report $csv)
+        if ($runs.Count -ne 2 -or $runs[0].Samples -ne $rows.Count) { throw 'Memory trend grouping failed' }
         if ($rows.Count -lt 2 -or $rows[0].state -ne 'Paused' -or !$rows[0].desktopId -or !$rows[0].version -or
             ($rows[0].PSObject.Properties.Name -match 'username|password|network_id|detail')) { throw 'Unexpected soak data' }
     } finally { Remove-Item -LiteralPath $csv -ErrorAction SilentlyContinue }
@@ -64,8 +71,28 @@ try {
         }
     }
     if (@(Get-TestDaemon).Count -ne 1) { throw 'Expected exactly one daemon' }
-    Write-Host 'PASS Windows desktop recovery and 25 consecutive IPC checks'
+    $monitors = @(Get-TestMonitor)
+    if ($monitors.Count -ne 1) { throw 'Expected one desktop monitor' }
+    $oldId = $app.Id
+    $app.Kill()
+    $third.Kill()
+    if (!$app.WaitForExit(5000) -or !$third.WaitForExit(5000)) { throw 'Test pair did not exit' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 300
+        $pair = @(Get-Process -Name szu-net-desktop -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $desktop })
+    } while (!$pair.Count -and $timer.Elapsed.TotalSeconds -lt 30)
+    if ($pair.Count -ne 1 -or $pair[0].Id -eq $oldId) { throw 'Desktop did not recover' }
+    $app = $pair[0]
+    $fourth = Wait-TestDaemon
+    if ($fourth.Id -eq $third.Id -or @(Get-TestMonitor).Count -ne 1) { throw 'Recovery did not restore the pair and its monitor' }
+    $journal = Join-Path $env:LOCALAPPDATA 'org.szu-net.guardian/lifecycle.log'
+    if (!(Select-String -LiteralPath $journal -SimpleMatch "desktop-unexpected desktop=$oldId ")) { throw 'Missing exit diagnostics' }
+    Write-Host 'PASS Windows desktop and daemon recovery, exit diagnostics and 25 IPC checks'
 } finally {
+    foreach ($monitor in @(Get-TestMonitor)) {
+        if (!$monitor.HasExited) { $monitor.Kill(); $monitor.WaitForExit() }
+    }
     if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
     if (Get-TestDaemon) { & $cli shutdown --json | Out-Null }
     Get-TestDaemon | Wait-Process -Timeout 10

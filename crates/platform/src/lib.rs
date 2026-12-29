@@ -7,6 +7,8 @@ mod transport;
 mod transport;
 #[cfg(windows)]
 pub use transport::launch_daemon;
+#[cfg(windows)]
+pub mod monitor;
 pub use transport::{connect, Listener, Stream};
 
 #[cfg(target_os = "linux")]

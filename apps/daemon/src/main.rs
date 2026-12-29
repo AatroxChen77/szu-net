@@ -32,6 +32,17 @@ enum Event {
     Probe(Probe, Mode),
     Login(Outcome, Mode),
 }
+// Attribution only. Never carry authorization or connectivity across a route change.
+struct Attempt {
+    id: i64,
+    network: String,
+    accepted: Option<u64>,
+}
+impl Attempt {
+    fn valid(&self, ts: u64) -> bool {
+        self.accepted.is_some_and(|at| ts >= at && ts - at <= 30)
+    }
+}
 struct Guardian {
     dir: PathBuf,
     cfg: Settings,
@@ -54,7 +65,7 @@ struct Guardian {
     online_since: Option<u64>,
     last_confirmed_online: bool,
     sample: Option<(u64, State, Option<u64>, bool)>,
-    automatic: Option<i64>,
+    automatic: Option<Attempt>,
     outage: Option<u64>,
     suspicious: bool,
 }
@@ -141,7 +152,9 @@ impl Guardian {
     }
 
     async fn invalidate_network(&mut self, ts: u64) {
+        let pending = self.automatic.take().filter(|a| a.valid(ts));
         self.cancel().await;
+        self.automatic = pending;
         szu_network::invalidate_dns();
         self.network = None;
         self.diagnostics = Value::Null;
@@ -160,6 +173,7 @@ impl Guardian {
 
     async fn heartbeat(&mut self, previous: u64, ts: u64) {
         if ts < previous || ts - previous > 6 {
+            self.automatic = None;
             self.policy.clock_changed(previous, ts);
             self.invalidate_network(ts).await;
         }
@@ -319,7 +333,11 @@ impl Guardian {
         let ts = now();
         match event {
             Event::Login(outcome, mode) => {
-                if !matches!(outcome, Outcome::Accepted) {
+                if matches!(outcome, Outcome::Accepted) && mode == Mode::Guard {
+                    if let Some(a) = self.automatic.as_mut() {
+                        a.accepted = Some(ts);
+                    }
+                } else {
                     self.automatic = None;
                 }
                 let decision = match outcome {
@@ -346,12 +364,13 @@ impl Guardian {
             }
             Event::Probe(p, mode) => {
                 self.last = Some(ts);
-                let verifying = self.network.is_some() && self.network == p.network_id;
-                if let Some(id) = self.automatic.take() {
-                    if verifying
+                if let Some(attempt) = self.automatic.take() {
+                    if attempt.valid(ts)
+                        && self.active
+                        && p.network_id.as_ref() == Some(&attempt.network)
                         && mode == Mode::Guard
                         && p.kind == Kind::Online
-                        && self.db.auto_verified(id, ts).is_err()
+                        && self.db.auto_verified(attempt.id, ts).is_err()
                     {
                         tracing::warn!("Cannot record verified recovery");
                     }
@@ -472,6 +491,11 @@ impl Guardian {
                             self.automatic = self
                                 .db
                                 .auto_start(ts)
+                                .map(|row| Attempt {
+                                    id: row,
+                                    network: id.clone(),
+                                    accepted: None,
+                                })
                                 .map_err(|_| tracing::warn!("Cannot record automatic attempt"))
                                 .ok();
                         }
@@ -683,6 +707,8 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let listener = szu_platform::Listener::bind()?;
+    #[cfg(windows)]
+    szu_platform::monitor::record("daemon-start");
     let dir = szu_config::directory().map_err(anyhow::Error::msg)?;
     let mut cfg = Settings::load(&dir).map_err(anyhow::Error::msg)?;
     let (db, recovered) = History::open_guarded(&dir)?;
@@ -722,8 +748,16 @@ async fn main() -> Result<()> {
             Some(())=changes.recv()=>{
                 g.invalidate_network(now()).await;
             }
-            _=tokio::signal::ctrl_c()=>break,
-            result=&mut server=>return result?,
+            _=tokio::signal::ctrl_c()=>{
+                #[cfg(windows)]
+                szu_platform::monitor::record("daemon-interrupt");
+                break
+            },
+            result=&mut server=>{
+                #[cfg(windows)]
+                szu_platform::monitor::record("daemon-ipc-exit");
+                return result?
+            },
             Some(event)=g.jobs.join_next(),if !g.jobs.is_empty()=>{
                 match event{Ok(e)=>g.event(e),Err(_)=>g.schedule(Decision::Wait(State::Degraded,30),Mode::Guard)}
             }
@@ -738,12 +772,17 @@ async fn main() -> Result<()> {
                     Err(error)=>json!({"v":1,"error":error})
                 };
                 let _=reply.send(answer);
-                if shutdown {sleep(Duration::from_millis(100)).await;break;}
+                if shutdown {
+                    #[cfg(windows)]
+                    szu_platform::monitor::record("daemon-shutdown");
+                    sleep(Duration::from_millis(100)).await;break;}
             }
         }
     }
     g.cancel().await;
     g.persist_session(false)?;
+    #[cfg(windows)]
+    szu_platform::monitor::record("daemon-stop");
     Ok(())
 }
 

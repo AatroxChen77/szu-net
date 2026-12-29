@@ -19,6 +19,7 @@ $files = [ordered]@{
     'szu-net-desktop.exe' = Join-Path $release 'szu-net-desktop.exe'
     'szu-net.exe' = $cli
     'szu-netd.exe' = Join-Path $root 'target/release/szu-netd.exe'
+    'memory-trend.ps1' = Join-Path $PSScriptRoot 'memory-trend.ps1'
     'measure-guardian.ps1' = Join-Path $PSScriptRoot 'measure-guardian.ps1'
 }
 $loader = Join-Path $release 'WebView2Loader.dll'

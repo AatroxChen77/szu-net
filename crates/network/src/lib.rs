@@ -357,11 +357,44 @@ async fn check_inner(
     let Some(host) = target.host_str() else {
         return Signal::Miss;
     };
-    // Pin this resolution so the request cannot resolve through another interface.
-    let resolution = timeout(limit * 3 / 4, route.resolve(host, 80, limit))
-        .await
-        .ok()
-        .flatten();
+    let resolve = async {
+        timeout(limit * 3 / 4, route.resolve(host, 80, limit))
+            .await
+            .ok()
+            .flatten()
+    };
+    // Under TUN, hedge only a slow lookup with a live request to a previously
+    // verified peer on this exact link. No stale redirect can lead to login.
+    #[cfg(windows)]
+    let resolution = if allow_recent && route.tunnel {
+        if let Some(addr) = windows_dns::recent(route, host) {
+            let backup = async {
+                if windows_dns::recent(route, host) != Some(addr) {
+                    return Signal::Dns;
+                }
+                route.flags.fetch_or(8, Ordering::Relaxed);
+                send_probe(
+                    route,
+                    &target,
+                    expected,
+                    limit.saturating_sub(start.elapsed()),
+                    vec![addr],
+                    true,
+                )
+                .await
+            };
+            match race_dns(resolve, backup, limit).await {
+                Ok(fresh) => Some(fresh),
+                Err(result) => return result,
+            }
+        } else {
+            resolve.await
+        }
+    } else {
+        resolve.await
+    };
+    #[cfg(not(windows))]
+    let resolution = resolve.await;
     let (v4, stale) = match resolution {
         Some((addresses, system)) => {
             *used_system_dns = system;
@@ -380,7 +413,54 @@ async fn check_inner(
             return Signal::Dns;
         }
     };
-    let Ok(client) = builder(route.ip, limit.saturating_sub(start.elapsed()))
+    send_probe(
+        route,
+        &target,
+        expected,
+        limit.saturating_sub(start.elapsed()),
+        v4,
+        stale,
+    )
+    .await
+}
+
+#[cfg(windows)]
+async fn race_dns<T>(
+    resolve: impl std::future::Future<Output = Option<T>>,
+    backup: impl std::future::Future<Output = Signal>,
+    limit: Duration,
+) -> Result<T, Signal> {
+    tokio::pin!(resolve);
+    if let Ok(result) = timeout(Duration::from_millis(350).min(limit / 3), &mut resolve).await {
+        return match result {
+            Some(fresh) => Ok(fresh),
+            None => Err(backup.await),
+        };
+    }
+    tokio::pin!(backup);
+    tokio::select! {
+        biased;
+        answer=&mut resolve=>match answer {Some(fresh)=>Ok(fresh),None=>Err(backup.await)},
+        result=&mut backup=>if result==Signal::Pass {Err(result)}else{resolve.await.ok_or(result)}
+    }
+}
+
+async fn send_probe(
+    route: &Route,
+    target: &Url,
+    expected: Option<&[u8]>,
+    budget: Duration,
+    v4: Vec<SocketAddr>,
+    stale: bool,
+) -> Signal {
+    let Some(host) = target.host_str() else {
+        return Signal::Miss;
+    };
+    let url = target.as_str();
+    if budget.is_zero() {
+        return Signal::Timeout;
+    }
+    let Ok(client) = builder(route.ip, budget)
         .resolve_to_addrs(host, &v4)
         .build()
     else {
@@ -1745,4 +1825,42 @@ mod dns_order_tests {
             None
         );
     }
+}
+
+#[cfg(windows)]
+#[tokio::test(start_paused = true)]
+async fn tun_dns_hedge_is_bounded_and_never_uses_a_negative_to_cancel_dns() {
+    use tokio::time::{sleep, Instant};
+    let budget = Duration::from_secs(3);
+    let now = Instant::now();
+    assert_eq!(
+        race_dns(
+            async { Some(1) },
+            async { panic!("warm resolver should win") },
+            budget
+        )
+        .await,
+        Ok(1)
+    );
+    assert_eq!(
+        race_dns::<u8>(std::future::pending(), async { Signal::Pass }, budget).await,
+        Err(Signal::Pass)
+    );
+    assert_eq!(now.elapsed(), Duration::from_millis(350));
+    assert_eq!(
+        race_dns(
+            async {
+                sleep(Duration::from_millis(450)).await;
+                Some(2)
+            },
+            async { Signal::Transport },
+            budget
+        )
+        .await,
+        Ok(2)
+    );
+    assert_eq!(
+        race_dns::<u8>(async { None }, async { Signal::Dns }, budget).await,
+        Err(Signal::Dns)
+    );
 }
